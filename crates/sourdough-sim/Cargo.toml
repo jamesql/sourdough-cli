@@ -9,3 +9,10 @@ repository.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# Types and fixed-offset formatting only: no time zone database, no clock reads.
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
+fastrand = { version = "2", default-features = false }
+
+[dev-dependencies]
+# float_roundtrip makes JSON save/load bit-exact, which determinism relies on.
+serde_json = { version = "1", features = ["float_roundtrip"] }

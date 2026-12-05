@@ -9,3 +9,15 @@ repository.workspace = true
 
 [dependencies]
 sourdough-sim = { path = "../sourdough-sim" }
+ratatui = { version = "0.30", default-features = false }
+fastrand = "2.3"
+
+[dev-dependencies]
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+png = "0.18"
+insta = "1.43"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+
+[[bench]]
+name = "jar"
+harness = false
