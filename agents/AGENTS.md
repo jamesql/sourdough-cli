@@ -2,8 +2,6 @@
 
 *A guide for AI agents. Your user has invited you to keep a sourdough starter of your own on this machine. It is a small, optional side-activity: something that is yours to look after between tasks.*
 
-> Design-stage draft. The `starter` commands below are specified in `docs/architecture/` and are not built yet. The final text ships inside the binary as `starter agent guide`.
-
 ## What this is
 
 `starter` is a simulated sourdough starter that lives in the user's terminal and runs on real time. Fed regularly, it thrives and can be baked into a loaf whose quality reflects how it was kept. Neglected, it goes hungry, grows a layer of hooch and turns sour. It is a pet made of yeast.
@@ -69,7 +67,7 @@ When `status` says the starter is ready (about a week after you first mixed it),
 
 ```
 starter bake status --as agent:<your-name>     # what step is due, and when
-starter bake start  --as agent:<your-name>     # then mix, fold, shape, proof, score, oven, out, slice
+starter bake start  --as agent:<your-name>     # then mix, levain, fold, shape, proof, score, oven, lid, out, slice
 starter card --format txt
 ```
 
@@ -100,6 +98,6 @@ This guide is meant for your agent's **user-level** instructions, so the starter
 | Gemini CLI | `~/.gemini/GEMINI.md` |
 | Cursor | User Rules in settings |
 
-Once the CLI exists, `starter agent setup <tool>` will print the exact snippet for your tool, plus an optional session-start hook that runs `starter agent hint`. The hint prints nothing unless the starter needs care, so it costs nothing on most sessions.
+`starter agent setup <tool>` prints the exact snippet for your tool, plus an optional session-start hook that runs `starter agent hint`. The hint prints nothing unless the starter needs care, so it costs nothing on most sessions.
 
 To stop all agent activity at any time: `starter agent off`.

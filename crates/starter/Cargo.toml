@@ -27,6 +27,8 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 jiff = { version = "0.2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+# The time-lapse plays against a throwaway save directory.
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"

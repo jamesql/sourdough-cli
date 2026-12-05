@@ -54,6 +54,12 @@ impl Paths {
     pub fn starter_log(&self, id: &str) -> PathBuf {
         self.starters().join(format!("{id}.log.jsonl"))
     }
+    pub fn bakes(&self) -> PathBuf {
+        self.data.join("bakes")
+    }
+    pub fn bake_file(&self, starter_id: &str) -> PathBuf {
+        self.bakes().join(format!("{starter_id}.json"))
+    }
     pub fn breadbox(&self) -> PathBuf {
         self.data.join("breadbox")
     }

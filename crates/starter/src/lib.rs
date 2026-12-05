@@ -11,6 +11,10 @@
 //!   drawing in `tui::view`;
 //! - words: `copy`, always.
 
+pub mod agentsetup;
+pub mod bakecmd;
+pub mod bakeinfo;
+pub mod card;
 pub mod cli;
 pub mod clock;
 pub mod commands;
@@ -18,11 +22,13 @@ pub mod copy;
 pub mod detect;
 pub mod doctor;
 pub mod due;
+pub mod loafcmd;
 pub mod output;
 pub mod prompt;
 pub mod recipe;
 pub mod report;
 pub mod schema;
+pub mod timelapse;
 pub mod tui;
 
 mod entry;

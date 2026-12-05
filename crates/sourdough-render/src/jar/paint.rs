@@ -81,7 +81,11 @@ impl JarScene {
         } else {
             paint_kitchen(c, &g, env, self.seed, t, tier == ColorTier::Ansi256);
             let dl = daylight(env.hour);
-            (dl.light, dl.ambient)
+            // after dark the room goes blue but a warm kitchen lamp still
+            // falls on the jar, so the starter stays the clear subject
+            let night = 1.0 - smoothstep(0.6, 0.9, dl.ambient);
+            let lamp = Lin::new(0.95, 0.8, 0.6) * 0.62;
+            (dl.light.lerp(lamp, 0.75 * night), dl.ambient + 0.18 * night)
         };
         let ctx = Ctx { t, light, amb };
         self.paint_jar(c, &g, &ctx);
@@ -455,10 +459,12 @@ impl JarScene {
         let depth = 0.74 + 0.26 * smoothstep(0.0, level * 0.9, v);
         let mut c = sh.body * (shade * depth * ctx.amb);
 
-        // paste texture: lumpy, with vertical gluten strands stretched by the rise
+        // paste texture: lumpy, with vertical gluten strands stretched by the
+        // rise; hushed on a small jar, where it would only read as grime
+        let fine = smoothstep(14.0, 40.0, hpx);
         let t1 = fbm(ax * 11.0, v * 11.0, 3, self.seed);
         let strand = noise2(ax * 30.0, v * 3.5 / grow, self.seed ^ 3);
-        c = c * (1.0 + 0.05 * t1 + 0.05 * strand * (0.25 + sh.activity));
+        c = c * (1.0 + (0.05 * t1 + 0.05 * strand * (0.25 + sh.activity)) * (0.4 + 0.6 * fine));
 
         // pinholes: a field of tiny bubbles that expands with the rise
         let cell = 0.05 * grow;
@@ -471,13 +477,13 @@ impl JarScene {
             let rr = (0.10 + 0.16 * sh.bubble_size) * (0.6 + 0.6 * hs);
             let aa = 0.6 / (cell * hpx);
             let k = smoothstep(rr + aa, rr - aa, wl.f1);
-            c = c * (1.0 - 0.28 * k);
+            c = c * (1.0 - 0.28 * (0.35 + 0.65 * fine) * k);
         }
 
         // gas cells and climbing bubbles: separate rounded pockets flattened
         // against the front glass. Distances are measured on screen, so a
         // pocket near the jar's edge is foreshortened like the glass it sits on.
-        let mut best = (f32::MAX, 0.0f32, 0.0f32, 1.0f32);
+        let mut best = (f32::MAX, 0.0f32, 0.0f32, 1.0f32, 0.0f32);
         let mut test = |bth: f32, bv: f32, r: f32| {
             if r <= 0.0 || bth.abs() >= 1.55 {
                 return;
@@ -488,7 +494,7 @@ impl JarScene {
             let dy = (v - bv) * hpx / rpx;
             let q = (dx * dx + dy * dy).sqrt();
             if q < best.0 {
-                best = (q, dx, -dy, rpx);
+                best = (q, dx, -dy, rpx, bth * 7.3 + bv * 31.0);
             }
         };
         let breathe_t = ctx.t * 0.9;
@@ -500,7 +506,13 @@ impl JarScene {
         for b in &self.risers {
             test(b.th, b.v, b.r);
         }
-        let (q, ux, uy, rpx) = best;
+        let (mut q, ux, uy, rpx, ph) = best;
+        if q < 1.6 && rpx >= 2.5 {
+            // pockets are pressed into the paste unevenly: not quite round
+            let ang = uy.atan2(ux);
+            let wob = 0.09 * (2.0 * ang + ph).sin() + 0.06 * (3.0 * ang + ph * 1.7).sin();
+            q *= 1.0 + wob * smoothstep(2.5, 5.0, rpx);
+        }
         if q < 1.0 + 1.2 / rpx {
             let edge = 1.0 / rpx;
             let cov = smoothstep(1.0 + 0.5 * edge, 1.0 - 0.5 * edge, q);
@@ -1023,7 +1035,10 @@ impl JarScene {
 fn cell_shade(base: Lin, ux: f32, uy: f32, rpx: f32, ctx: &Ctx) -> Lin {
     let r = (ux * ux + uy * uy).sqrt().min(1.0);
     let warm = base * Lin::new(1.0, 0.92, 0.80);
-    let mut v = warm * (0.40 + 0.14 * uy.clamp(-1.0, 1.0));
+    // a pocket against the glass is shallow and lets light through: only a
+    // little darker than the paste, shadowed under its top edge
+    let big = smoothstep(2.0, 6.0, rpx);
+    let mut v = warm * (0.5 + 0.08 * big + 0.18 * uy.clamp(-1.0, 1.0));
     if rpx >= 1.6 {
         // the rim: about one pixel wide whatever the size
         let w = (1.0 / rpx).clamp(0.15, 0.5);

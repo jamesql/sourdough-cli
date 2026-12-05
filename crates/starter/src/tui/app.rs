@@ -6,10 +6,10 @@
 //! them here keeps the whole app drivable from tests with a temp `--home`, a
 //! `VirtualClock` and ratatui's `TestBackend`.
 //!
-//! Adding a screen later (bake, slice reveal, breadbox, card, time-lapse,
-//! doctor): add a `Screen` variant with its own state struct, a `*_key`
-//! function dispatched from `screen_key`, and a `draw_*` in `view`. The bake's
-//! dough beside the jar belongs on the kitchen as part of `Live`.
+//! Adding a screen: add a `Screen` variant with its own state struct, a
+//! `*_key` function dispatched from `App::key`, and a `draw_*` in `view`. The
+//! bake's state and keys live in `tui::bake`; its dough beside the jar is part
+//! of `Live`.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -23,8 +23,11 @@ use sourdough_sim::{
     Action, FlourMix, Observation, Outcome, Phase, Place, Storage, advance, forecast, observe,
 };
 use sourdough_store::{
-    ActResult, Actor, FlakeRecord, JournalEntry, MemorialRecord, StarterFile, Store, StoreError,
+    ActResult, Actor, Doc, FlakeRecord, JournalEntry, LoafRecord, MemorialRecord, StarterFile,
+    Store, StoreError,
 };
+
+use crate::tui::bake::{BreadboxView, LiveBake, ShelfLoaf, VerdictView};
 
 use crate::clock::Clock;
 use crate::copy;
@@ -67,6 +70,8 @@ pub enum Cmd {
     Title(String),
     /// Redraw everything (after a resize).
     Clear,
+    /// Play the sandbox time-lapse, then come back.
+    Timelapse,
 }
 
 /// The starter on screen: its file fast-forwarded in memory, what can be seen,
@@ -82,7 +87,13 @@ pub struct Live {
     pub known_seq: u64,
     pub mtime: Option<SystemTime>,
     pub forecast_at: Timestamp,
+    /// Animation time of the last forecast refresh (time-lapse jumps fast).
+    pub forecast_anim: f64,
     pub death_shown: bool,
+    /// The bake in progress with this starter, if any.
+    pub bake: Option<LiveBake>,
+    /// Loaves from this starter, newest first.
+    pub loaves: Vec<Doc<LoafRecord>>,
 }
 
 impl Live {
@@ -165,6 +176,12 @@ pub enum Screen {
     Shelf(Shelf),
     Journal(JournalView),
     Memorial(MemorialView),
+    /// The current step of the bake, full size.
+    Bake(crate::tui::bake::BakeScreen),
+    /// The slice reveal and the verdict.
+    Verdict(Box<VerdictView>),
+    /// Every loaf.
+    Breadbox(Box<BreadboxView>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +202,10 @@ pub struct Input {
 pub enum Confirm {
     Discard,
     Dry,
+    /// Take levain and start a bake.
+    Bake,
+    /// Give up the dough.
+    Abandon,
 }
 
 /// The feed options panel (03-tui §1).
@@ -340,7 +361,21 @@ pub struct App {
     pub anim_t: f64,
     pub quit: bool,
     pub title: String,
-    last_sim: Timestamp,
+    /// Shown across the top in a time-lapse, so it is never mistaken for real time.
+    pub banner: Option<String>,
+    /// A caption under the banner (the time-lapse's story so far).
+    pub caption: Option<String>,
+    /// Ask for the time-lapse (the terminal loop plays it).
+    pub want_timelapse: bool,
+    /// Whether `t` may start a time-lapse (not from inside one).
+    pub allow_timelapse: bool,
+    /// Small pictures of recent loaves for the luxurious shelf.
+    pub shelf_loaves: Vec<ShelfLoaf>,
+    /// Minimum animation seconds between expensive refreshes (the forecast,
+    /// checkpoints); raised in a time-lapse, where the clock runs fast.
+    pub throttle: f64,
+    last_save_anim: f64,
+    pub(crate) last_sim: Timestamp,
     last_poll: Timestamp,
     last_save: Timestamp,
     last_shelf: Timestamp,
@@ -374,6 +409,13 @@ impl App {
             anim_t: 0.0,
             quit: false,
             title: String::new(),
+            banner: None,
+            caption: None,
+            want_timelapse: false,
+            allow_timelapse: true,
+            shelf_loaves: Vec::new(),
+            throttle: 0.0,
+            last_save_anim: 0.0,
             last_sim: now,
             last_poll: now,
             last_save: now,
@@ -394,6 +436,7 @@ impl App {
             None => app.screen = app.adoption_or_shelf(),
         }
         app.refresh_minis();
+        app.refresh_shelf_loaves();
         app
     }
 
@@ -414,7 +457,7 @@ impl App {
         }
     }
 
-    fn say(&mut self, text: impl Into<String>) {
+    pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.note = Some(Note {
             text: text.into(),
             until: self.anim_t + NOTE_SECS,
@@ -444,6 +487,13 @@ impl App {
                 scene.set_name(report.file.name.clone());
                 scene.set_reduced_motion(self.caps.motion == Motion::Reduced);
                 let dead = report.is_dead();
+                let bake = self
+                    .store
+                    .bake(&report.file.id, now)
+                    .ok()
+                    .flatten()
+                    .map(LiveBake::new);
+                let loaves = loaves_of(&self.store, &report.file.id);
                 self.live = Some(Live {
                     report,
                     scene,
@@ -453,7 +503,10 @@ impl App {
                     known_seq,
                     mtime,
                     forecast_at: now,
+                    forecast_anim: self.anim_t,
                     death_shown: false,
+                    bake,
+                    loaves,
                 });
                 self.screen = Screen::Kitchen;
                 if dead {
@@ -470,7 +523,7 @@ impl App {
 
     /// Replaces the live file after an action or an outside change, keeping
     /// the animated jar.
-    fn replace_file(&mut self, file: StarterFile) {
+    pub(crate) fn replace_file(&mut self, file: StarterFile) {
         let now = self.now();
         let store = &self.store;
         let Some(live) = self.live.as_mut() else {
@@ -488,18 +541,26 @@ impl App {
         self.last_sim = now;
     }
 
-    /// Advances the live starter to now, in memory only.
-    fn advance_live(&mut self, now: Timestamp) {
+    /// Advances the live starter (and its dough) to now, in memory only.
+    pub(crate) fn advance_live(&mut self, now: Timestamp) {
         let tz = self.store.time_zone().clone();
         let mut full = false;
+        let anim = self.anim_t;
+        let throttle = self.throttle;
         if let Some(live) = self.live.as_mut() {
             let r = &mut live.report;
             r.file.starter = advance(&r.file.starter, now, &r.file.env);
             r.now = now;
             r.obs = observe(&r.file.starter, &r.file.env);
             r.due = due::due(&r.file, &r.obs, now);
-            if now.duration_since(live.forecast_at) >= FORECAST_EVERY {
+            if now.duration_since(live.forecast_at) >= FORECAST_EVERY
+                && anim - live.forecast_anim >= throttle
+            {
                 full = true;
+                live.forecast_anim = anim;
+            }
+            if let Some(b) = live.bake.as_mut() {
+                b.advance(now, full);
             }
         }
         if full {
@@ -587,6 +648,7 @@ impl App {
         if let Some(live) = self.live.as_mut() {
             live.recipe = Recipe::last_or_default(&live.report.file, &events);
         }
+        self.reload_bake();
         match fed_by {
             Some(by) => {
                 self.overlay = Some(Overlay::FeedSeq(FeedSeq {
@@ -609,6 +671,7 @@ impl App {
     pub fn persist(&mut self) -> bool {
         let now = self.now();
         self.last_save = now;
+        self.last_save_anim = self.anim_t;
         let ok = self.store.checkpoint(now).is_ok();
         if let Some(live) = self.live.as_mut() {
             live.mtime = mtime(&self.store.paths().starter_file(&live.report.file.id));
@@ -616,7 +679,7 @@ impl App {
         ok
     }
 
-    fn refresh_minis(&mut self) {
+    pub(crate) fn refresh_minis(&mut self) {
         let now = self.now();
         self.last_shelf = now;
         let current = self.live.as_ref().map(|l| l.id().to_string());
@@ -638,7 +701,8 @@ impl App {
                 }
                 None => {
                     let mut s = JarScene::new(starter.genome.seed, &obs);
-                    s.set_name(f.name.clone());
+                    // Too small for a label to be read: the name goes underneath.
+                    s.set_name(String::new());
                     s.set_reduced_motion(self.caps.motion == Motion::Reduced);
                     (s, JarView::new())
                 }
@@ -697,6 +761,10 @@ impl App {
         if let Some(c) = self.update_title() {
             cmds.push(c);
         }
+        if self.want_timelapse {
+            self.want_timelapse = false;
+            cmds.push(Cmd::Timelapse);
+        }
         if self.quit {
             cmds.push(Cmd::Quit);
         }
@@ -715,7 +783,9 @@ impl App {
             self.last_poll = now;
             self.poll_outside();
         }
-        if now.duration_since(self.last_save) >= SAVE_EVERY {
+        if now.duration_since(self.last_save) >= SAVE_EVERY
+            && self.anim_t - self.last_save_anim >= self.throttle * 4.0
+        {
             self.persist();
         }
         if now.duration_since(self.last_shelf) >= SHELF_EVERY {
@@ -788,6 +858,9 @@ impl App {
             Screen::Shelf(_) => self.shelf_key(k),
             Screen::Journal(_) => self.journal_key(k),
             Screen::Memorial(_) => self.memorial_key(k),
+            Screen::Bake(_) => self.bake_key(k),
+            Screen::Verdict(_) => self.verdict_key(k),
+            Screen::Breadbox(_) => self.breadbox_key(k),
         }
     }
 
@@ -801,12 +874,17 @@ impl App {
             Overlay::Confirm(c) => {
                 let again = matches!(
                     (c, k.code),
-                    (Confirm::Discard, KeyCode::Char('d')) | (Confirm::Dry, KeyCode::Char('x'))
+                    (Confirm::Discard, KeyCode::Char('d'))
+                        | (Confirm::Dry, KeyCode::Char('x'))
+                        | (Confirm::Bake, KeyCode::Char('b') | KeyCode::Enter)
+                        | (Confirm::Abandon, KeyCode::Char('x'))
                 );
                 if again {
                     match c {
                         Confirm::Discard => self.discard(),
                         Confirm::Dry => self.dry(),
+                        Confirm::Bake => self.start_bake(),
+                        Confirm::Abandon => self.abandon_bake(),
                     }
                 } else {
                     self.say(copy::CANCELLED);
@@ -860,6 +938,7 @@ impl App {
             return;
         };
         let dead = live.report.is_dead();
+        let has_bake = live.bake.is_some();
         let storage = live.obs().storage;
         let recipe = live.recipe;
         let ready = live.obs().ready_to_bake;
@@ -870,9 +949,11 @@ impl App {
             KeyCode::Tab => self.open_shelf(),
             KeyCode::Char('j') => self.open_journal(),
             KeyCode::Char('m') => self.open_memorial(),
-            KeyCode::Char('l') => self.say(copy::not_built("breadbox")),
-            KeyCode::Char('t') => self.say(copy::not_built("time-lapse")),
+            KeyCode::Char('l') => self.open_breadbox(),
+            KeyCode::Char('t') if self.allow_timelapse => self.want_timelapse = true,
             KeyCode::Char('D') => self.say(copy::DOCTOR_HINT),
+            // The dough is only dough: it can be finished even if the starter died.
+            KeyCode::Char('b') if has_bake => self.open_bake(),
             _ if dead => self.say(copy::dead(&self.live_name()).message),
             KeyCode::Char('f') => self.feed(recipe),
             KeyCode::Char('F') => {
@@ -893,7 +974,7 @@ impl App {
                 })
             }
             KeyCode::Char('x') => self.overlay = Some(Overlay::Confirm(Confirm::Dry)),
-            KeyCode::Char('b') => self.say(copy::bake_not_yet(ready)),
+            KeyCode::Char('b') => self.bake_key_in_kitchen(ready),
             KeyCode::Char('n') => {
                 let text = self.live_name();
                 self.overlay = Some(Overlay::Input(Input {
@@ -906,7 +987,7 @@ impl App {
         }
     }
 
-    fn live_name(&self) -> String {
+    pub(crate) fn live_name(&self) -> String {
         self.live
             .as_ref()
             .map(|l| l.name().to_string())
@@ -967,7 +1048,7 @@ impl App {
         }
     }
 
-    fn feed(&mut self, r: Recipe) {
+    pub fn feed(&mut self, r: Recipe) {
         let Some(res) = self.act_raw(r.action()) else {
             return;
         };
@@ -1132,7 +1213,7 @@ impl App {
     }
 
     /// Back to the kitchen, or to adoption when there is nothing to show.
-    fn home(&mut self) {
+    pub(crate) fn home(&mut self) {
         if self.live.is_some() {
             self.screen = Screen::Kitchen;
         } else if let Some(id) = self.store.active_id(&self.actor).ok().flatten() {
@@ -1325,6 +1406,18 @@ pub fn adopt_flour(i: usize) -> FlourMix {
     }
 }
 
+/// A starter's loaves, newest first.
+pub(crate) fn loaves_of(store: &Store, id: &str) -> Vec<Doc<LoafRecord>> {
+    let mut v: Vec<_> = store
+        .breadbox()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.body.starter_id == id)
+        .collect();
+    v.reverse();
+    v
+}
+
 fn tail_journal(store: &Store, id: &str) -> Vec<JournalEntry> {
     let all = store.journal(id).unwrap_or_default();
     let skip = all.len().saturating_sub(3);
@@ -1335,7 +1428,7 @@ fn mtime(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn store_error_note(e: &StoreError) -> String {
+pub(crate) fn store_error_note(e: &StoreError) -> String {
     match e {
         StoreError::Locked { .. } => copy::locked_hint().to_string(),
         StoreError::Denied { .. } => copy::not_yours(&e.to_string()),

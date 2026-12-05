@@ -1,6 +1,6 @@
 # Sourdough Starter CLI: docs
 
-Design-stage documentation. No code exists yet; these documents are the plan it will be built from.
+The design the program was built from, and the research behind it. The code has since been built to these documents; where the two differ in detail, the code and `starter --help` are current.
 
 ## Architecture
 

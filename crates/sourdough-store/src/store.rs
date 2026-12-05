@@ -727,25 +727,25 @@ impl Store {
 
     // ----- internals -----
 
-    fn lock(&self) -> Result<LockGuard> {
+    pub(crate) fn lock(&self) -> Result<LockGuard> {
         fsutil::ensure_dir(&self.paths.data)?;
         fsutil::lock(&self.paths.lock_file(), self.lock_timeout)
     }
 
-    fn read_starter(&self, id: &str) -> Result<StarterFile> {
+    pub(crate) fn read_starter(&self, id: &str) -> Result<StarterFile> {
         fsutil::read_versioned(&self.paths.starter_file(id))?.ok_or_else(|| StoreError::NotFound {
             what: "starter",
             name: id.to_string(),
         })
     }
 
-    fn write_starter(&self, file: &StarterFile) -> Result<()> {
+    pub(crate) fn write_starter(&self, file: &StarterFile) -> Result<()> {
         fsutil::write_json(&self.paths.starter_file(&file.id), file)
     }
 
     /// Writes the snapshot, then appends its events. The snapshot is authoritative;
     /// if the process dies between the two, only history is lost.
-    fn commit(
+    pub(crate) fn commit(
         &self,
         file: &mut StarterFile,
         actor: &Actor,
@@ -791,6 +791,8 @@ impl Store {
             hinted_at: None,
             carers: Default::default(),
             journal_quota: Default::default(),
+            loaves: 0,
+            handed_off: Default::default(),
         };
         self.commit(&mut file, actor, now, vec![event])?;
         fsutil::write_atomic(
@@ -806,7 +808,7 @@ impl Store {
             file.env = cfg.env_for(&file.keeper, self.time_zone(), now);
             self.write_starter(&file)?;
         }
-        Ok(())
+        self.checkpoint_bakes_locked(cfg, now)
     }
 
     fn clear_active_pointers(&self, id: &str) -> Result<()> {
@@ -830,7 +832,7 @@ impl Store {
     }
 
     /// A random id not already used in `dir` (or in the memorial, for starters).
-    fn fresh_id(&self, dir: &Path) -> Result<String> {
+    pub(crate) fn fresh_id(&self, dir: &Path) -> Result<String> {
         const ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
         loop {
             let id: String = (0..10)
@@ -843,7 +845,7 @@ impl Store {
     }
 }
 
-fn deny(actor: &Actor, r: std::result::Result<(), perms::DenyReason>) -> Result<()> {
+pub(crate) fn deny(actor: &Actor, r: std::result::Result<(), perms::DenyReason>) -> Result<()> {
     r.map_err(|reason| StoreError::Denied {
         actor: actor.clone(),
         reason,
@@ -860,7 +862,7 @@ fn at_starter_limit(actor: &Actor, live: &[StarterFile], cfg: &Config) -> Option
 }
 
 /// Ids are lowercase letters and digits only, which also keeps them safe as file names.
-fn is_id(s: &str) -> bool {
+pub(crate) fn is_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
         && s.bytes()
@@ -928,7 +930,7 @@ fn read_log(path: &Path) -> Result<Vec<Event>> {
 }
 
 /// `*.json` files in a directory, skipping temp files and logs. A missing directory is empty.
-fn json_files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub(crate) fn json_files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -947,7 +949,7 @@ fn json_files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
     Ok(out)
 }
 
-fn read_all<T: DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
+pub(crate) fn read_all<T: DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
     let mut out = Vec::new();
     for path in json_files(dir)? {
         // A file removed between listing and reading is simply gone.

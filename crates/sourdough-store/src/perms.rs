@@ -34,6 +34,9 @@ pub enum Op<'a> {
     Adopt,
     /// Start a starter from a flake jar.
     Revive,
+    /// Start a bake or take a step of one (not routine care: an agent may bake
+    /// only with starters it keeps).
+    Bake,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

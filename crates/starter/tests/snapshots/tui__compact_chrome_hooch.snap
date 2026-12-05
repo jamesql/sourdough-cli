@@ -3,4 +3,4 @@ source: crates/starter/tests/tui.rs
 expression: s
 ---
 Clint Yeastwood  day 13 · hooch · counter  · sluggish by Wed 16 Dec, 20:40
- f feed  s stir  r fridge  tab shelf  ? help  q quit
+ f feed  s stir  r fridge  b bake  tab shelf  ? help  q quit

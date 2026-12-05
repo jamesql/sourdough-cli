@@ -221,17 +221,25 @@ fn tub(c: &mut PixelCanvas, d: &DoughObservation, ctx: &Ctx, lost: bool) {
     );
     let start = 0.34; // dough level at mix, as a fraction of tub height
     let rise = d.rise.clamp(0.5, 2.8);
-    let level = if lost { start * 1.25 } else { start * rise };
-    let dome = if lost { -0.6 } else { d.dome.clamp(-1.0, 1.0) };
-    let body = Lin::from_rgb(d.colour)
-        * if lost {
-            Lin::new(0.86, 0.85, 0.82)
-        } else {
-            Lin::WHITE
-        };
+    // a lost dough has slumped back to barely above where it started, its
+    // middle sagging below the edges where it still clings to the plastic
+    let level = if lost { start * 1.3 } else { start * rise };
+    let dome = if lost { -1.0 } else { d.dome.clamp(-1.0, 1.0) };
+    let sag = if lost { 0.1 } else { 0.06 };
+    let raw = Lin::from_rgb(d.colour);
+    let body = if lost {
+        // grey, wet, spent
+        raw.lerp(Lin::gray(raw.luma()), 0.85) * Lin::new(0.7, 0.71, 0.68)
+    } else {
+        raw
+    };
     let surf_y = |u: f32| -> f32 {
-        let wob = 0.01 * noise2(u * 3.0, t * 0.05, ctx.seed);
-        bottom - height * (level + dome * 0.06 * (1.0 - u * u) + wob)
+        let wob = if lost {
+            0.025 * noise2(u * 2.2, 0.3, ctx.seed)
+        } else {
+            0.01 * noise2(u * 3.0, t * 0.05, ctx.seed)
+        };
+        bottom - height * (level + dome * sag * (1.0 - u * u) + wob)
     };
     let act = clamp01(d.activity);
     // back wall of the tub
@@ -240,17 +248,31 @@ fn tub(c: &mut PixelCanvas, d: &DoughObservation, ctx: &Ctx, lost: bool) {
             c.mul(x, y, Lin::new(0.9, 0.92, 0.92));
         }
     }
-    // residue of a higher level on the walls
+    // where it peaked and fell: a crusted tide line high on the walls, a
+    // film of dough below it and drips running back down
     if lost {
-        let hi = bottom - height * (start * 2.3);
-        for y in hi as i32..(surf_y(0.0) as i32) {
-            for x in (cx - half) as i32..(cx + half) as i32 {
-                let k = smoothstep(
-                    0.3,
-                    0.75,
-                    fbm(x as f32 * 0.3, y as f32 * 0.2, 2, ctx.seed ^ 0xc5),
-                );
-                c.blend(x, y, body * 0.85 * amb, 0.55 * k);
+        let film = body * Lin::new(0.92, 0.9, 0.86) * amb * (light * 0.6 + Lin::gray(0.3));
+        for x in (cx - half) as i32..(cx + half) as i32 {
+            let xf = x as f32 + 0.5;
+            let u = (xf - cx) / half;
+            let hi =
+                bottom - height * (start * 2.35 + 0.04 * noise2(xf * 0.25, 1.7, ctx.seed ^ 0xc9));
+            let drip = smoothstep(0.1, 0.6, noise2(xf * 0.9, 3.1, ctx.seed ^ 0xcb));
+            let run = drip * height * 0.3 * (0.5 + 0.5 * hash01(x, 7, ctx.seed));
+            let sy = surf_y(u);
+            for y in hi as i32..(sy as i32) {
+                let yf = y as f32 + 0.5;
+                let below = yf - hi;
+                let a = if below < 1.2 {
+                    // the dried rim, darker and crusty
+                    0.75
+                } else if below < run {
+                    0.5 + 0.2 * (1.0 - below / run.max(1.0))
+                } else {
+                    0.1 + 0.24 * smoothstep(0.0, 0.6, fbm(xf * 0.3, yf * 0.15, 2, ctx.seed ^ 0xc5))
+                };
+                let col = if below < 1.2 { film * 0.72 } else { film };
+                c.blend(x, y, col, a);
             }
         }
     }
@@ -267,10 +289,30 @@ fn tub(c: &mut PixelCanvas, d: &DoughObservation, ctx: &Ctx, lost: bool) {
             let on_top = yf < sy;
             let depth = (yf - sy) / height;
             let mut col = body * amb * (light * 0.75 + Lin::gray(0.25));
-            if on_top {
+            if on_top && lost {
+                // a wet, slack skin: burst craters, a grey liquid pooling in
+                // the sag, and a sheen from the window
+                let crater = noise2(xf * 0.45, yf * 1.1, ctx.seed ^ 0xc1);
+                let ring = smoothstep(0.42, 0.5, crater) * (1.0 - smoothstep(0.55, 0.62, crater));
+                let pit = smoothstep(0.58, 0.68, crater);
+                col = col * (1.0 - 0.3 * pit + 0.12 * ring);
+                let pool = (1.0 - u.abs() / 0.7).max(0.0)
+                    * smoothstep(0.0, 0.5, (yf - (sy - tilt * 0.6)) / (tilt * 0.6));
+                col = col.lerp(Lin::new(0.42, 0.40, 0.33) * amb, 0.55 * pool);
+                let sheen = smoothstep(0.55, 0.95, 1.0 - ((u + 0.35) * 2.2).abs());
+                col += light * (0.12 * sheen * (1.0 - 0.5 * pit));
+            } else if on_top {
                 col = col * 1.08;
                 let pock = smoothstep(0.55, 0.8, noise2(xf * 0.6, yf * 1.4, ctx.seed ^ 0xc1)) * act;
                 col = col * (1.0 - 0.25 * pock);
+            } else if lost {
+                // collapsed: smeared, flattened voids against the plastic and
+                // a soupy, darker band just under the surface
+                let smear = noise2(xf * 0.22, yf * 0.9, ctx.seed ^ 0xcd);
+                let void = smoothstep(0.35, 0.5, smear);
+                let wet = 1.0 - smoothstep(0.0, 0.12, depth);
+                col = col * (1.0 - 0.3 * depth) * (0.9 + 0.1 * (1.0 - u.abs()));
+                col = col * (1.0 - 0.32 * void) * (1.0 - 0.18 * wet);
             } else {
                 col = col * (1.0 - 0.25 * depth) * (0.92 + 0.08 * (1.0 - u.abs()));
                 col = col * (1.0 + 0.04 * noise2(xf * 0.4, yf * 0.4, ctx.seed ^ 0xc3));

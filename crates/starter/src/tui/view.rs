@@ -16,6 +16,8 @@ use crate::recipe;
 use crate::tui::app::{
     AdoptStep, App, Confirm, FeedOptions, FeedSeq, InputPurpose, Live, Overlay, Screen, ShelfItem,
 };
+use crate::tui::bake::ShelfLoaf;
+use crate::tui::view_bake;
 
 /// Layout breakpoints (02-rendering §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,6 +113,19 @@ pub fn kitchen_layout(area: Rect) -> KitchenLayout {
     }
 }
 
+/// The kitchen scene split between the jar and, while a bake is on, the dough.
+pub fn split_scene(scene: Rect, bake: bool, bp: Breakpoint) -> (Rect, Option<Rect>) {
+    if !bake || bp == Breakpoint::Porthole || scene.width < 50 {
+        return (scene, None);
+    }
+    let dough_w = (scene.width as u32 * 42 / 100) as u16;
+    let jar_w = scene.width - dough_w;
+    (
+        Rect::new(scene.x, scene.y, jar_w, scene.height),
+        Some(Rect::new(scene.x + jar_w, scene.y, dough_w, scene.height)),
+    )
+}
+
 /// The jar's area for a terminal of this size (for clicks).
 pub fn jar_area(size: (u16, u16), has_live: bool) -> Option<Rect> {
     has_live.then(|| kitchen_layout(Rect::new(0, 0, size.0, size.1)).scene)
@@ -186,11 +201,50 @@ pub fn render(app: &mut App, area: Rect, buf: &mut Buffer) {
         Screen::Shelf(_) => draw_shelf(app, area, buf, &th),
         Screen::Journal(_) => draw_journal(app, area, buf, &th),
         Screen::Memorial(_) => draw_memorial(app, area, buf, &th),
+        Screen::Bake(_) => view_bake::draw_bake(app, area, buf, &th, &env),
+        Screen::Verdict(_) => view_bake::draw_verdict(app, area, buf, &th, &env),
+        Screen::Breadbox(_) => view_bake::draw_breadbox(app, area, buf, &th, &env),
     }
     draw_overlay(app, area, buf, &th);
+    draw_banner(app, area, buf, &th);
 }
 
-fn scene_env(app: &App) -> SceneEnv {
+/// The time-lapse banner across the top, and its caption under it.
+fn draw_banner(app: &App, area: Rect, buf: &mut Buffer, th: &Theme) {
+    let Some(b) = &app.banner else {
+        return;
+    };
+    // Top left, over the picture, clear of the panel's title.
+    let w = (b.chars().count() as u16).min(area.width);
+    buf.set_stringn(area.x, area.y, b, w as usize, th.selected);
+    // The story and the sandbox notice take the bottom row, where the key
+    // hints would be (keys do nothing in a time-lapse).
+    if area.height > 3 {
+        let y = area.y + area.height - 1;
+        let row = Rect::new(area.x, y, area.width, 1);
+        Clear.render(row, buf);
+        let notice = copy::TIMELAPSE_NOTICE;
+        let room = area.width as usize;
+        let mut spans = Vec::new();
+        if let Some(c) = &app.caption {
+            spans.push(Span::styled(format!(" {c}"), th.title));
+        }
+        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        if used + notice.chars().count() + 3 <= room {
+            let pad = room - used - notice.chars().count() - 1;
+            spans.push(Span::raw(" ".repeat(pad)));
+            spans.push(Span::styled(notice.to_string(), th.dim));
+        }
+        Paragraph::new(Line::from(spans)).render(row, buf);
+        // The kitchen's hints have a second row at the larger layouts.
+        let two_rows = kitchen_layout(area).hints.is_some_and(|h| h.height == 2);
+        if two_rows && matches!(app.screen, Screen::Kitchen) {
+            Clear.render(Rect::new(area.x, y - 1, area.width, 1), buf);
+        }
+    }
+}
+
+pub fn scene_env(app: &App) -> SceneEnv {
     let now = app.now().to_zoned(app.store.time_zone().clone());
     SceneEnv {
         hour: now.hour() as f32 + now.minute() as f32 / 60.0,
@@ -213,12 +267,17 @@ fn draw_kitchen(app: &mut App, area: Rect, buf: &mut Buffer, th: &Theme, env: &S
         live,
         minis,
         overlay,
+        shelf_loaves,
         ..
     } = app;
     let Some(live) = live.as_mut() else {
         return;
     };
-    live.view.render(&live.scene, env, &caps, lay.scene, buf);
+    let (jar_r, dough_r) = split_scene(lay.scene, live.bake.is_some(), lay.bp);
+    live.view.render(&live.scene, env, &caps, jar_r, buf);
+    if let (Some(r), Some(b)) = (dough_r, live.bake.as_mut()) {
+        view_bake::draw_dough_beside(b, r, buf, th, env, &caps, anim_t, &tz);
+    }
     let live = &*live;
 
     if let Some((text, t0)) = reveal {
@@ -231,6 +290,8 @@ fn draw_kitchen(app: &mut App, area: Rect, buf: &mut Buffer, th: &Theme, env: &S
         let text = match c {
             Confirm::Discard => copy::confirm_discard(&recipe::short(live.recipe.keep_g)),
             Confirm::Dry => copy::CONFIRM_DRY.to_string(),
+            Confirm::Bake => copy::CONFIRM_BAKE.to_string(),
+            Confirm::Abandon => copy::CONFIRM_ABANDON.to_string(),
         };
         caption(buf, lay.scene, th, &text, th.warm);
     }
@@ -265,10 +326,30 @@ fn draw_kitchen(app: &mut App, area: Rect, buf: &mut Buffer, th: &Theme, env: &S
         }
     }
     if let Some(p) = lay.panel {
-        draw_panel(live, p, buf, th, &tz, note.as_deref(), &kitchen_desc);
+        draw_panel(
+            live,
+            p,
+            buf,
+            th,
+            &tz,
+            note.as_deref(),
+            &kitchen_desc,
+            &viewer,
+        );
     }
     if let Some(s) = lay.strip {
-        draw_strip(live, minis, s, buf, th, &tz, &caps, env, &viewer);
+        draw_strip(
+            live,
+            minis,
+            shelf_loaves,
+            s,
+            buf,
+            th,
+            &tz,
+            &caps,
+            env,
+            &viewer,
+        );
     }
     if let Some(h) = lay.hints {
         let storage = live.obs().storage;
@@ -291,7 +372,7 @@ fn kitchen_line(app: &App) -> String {
     }
 }
 
-fn hints(buf: &mut Buffer, r: Rect, th: &Theme, storage: Storage, full: bool) {
+pub fn hints(buf: &mut Buffer, r: Rect, th: &Theme, storage: Storage, full: bool) {
     let list = if full {
         copy::KEY_HINTS
     } else {
@@ -326,6 +407,7 @@ fn hints(buf: &mut Buffer, r: Rect, th: &Theme, storage: Storage, full: bool) {
     Paragraph::new(lines).render(r, buf);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_panel(
     live: &Live,
     area: Rect,
@@ -334,6 +416,7 @@ fn draw_panel(
     tz: &jiff::tz::TimeZone,
     note: Option<&str>,
     kitchen: &str,
+    viewer: &Actor,
 ) {
     let r = &live.report;
     let block = Block::default()
@@ -420,16 +503,39 @@ fn draw_panel(
             None => copy::DANGER_NONE.to_string(),
         };
         row(copy::LABEL_DANGER_SHORT, danger, th.warm, &mut lines);
-        row(
-            copy::LABEL_READY,
-            copy::ready_to_bake(r.obs.ready_to_bake).to_string(),
-            if r.obs.ready_to_bake {
-                th.calm
-            } else {
-                th.text
-            },
-            &mut lines,
-        );
+        match &live.bake {
+            Some(b) => {
+                let info = &b.info;
+                row(
+                    copy::LABEL_DOUGH,
+                    copy::bake_stage_label(info.stage()).to_string(),
+                    th.calm,
+                    &mut lines,
+                );
+                if let Some(n) = info.next {
+                    let when = match n.at {
+                        Some(t) if t > r.now => copy::when(t, r.now, tz),
+                        _ => copy::due_now().to_string(),
+                    };
+                    row(
+                        copy::LABEL_NEXT,
+                        format!("{}, {when} (b)", copy::step_phrase(n.step)),
+                        if n.due(r.now) { th.accent } else { th.text },
+                        &mut lines,
+                    );
+                }
+            }
+            None => row(
+                copy::LABEL_READY,
+                copy::ready_to_bake(r.obs.ready_to_bake).to_string(),
+                if r.obs.ready_to_bake {
+                    th.calm
+                } else {
+                    th.text
+                },
+                &mut lines,
+            ),
+        }
         row(
             copy::LABEL_STREAK,
             copy::streak(r.streak_days),
@@ -476,6 +582,71 @@ fn draw_panel(
             );
         }
     }
+    // Room to spare (the luxurious panel): the loaves and the latest entry.
+    if inner.height >= 34 && !r.is_dead() {
+        lines.push(Line::raw(""));
+        let loaves = if live.loaves.is_empty() {
+            copy::shelf_loaves(0)
+        } else {
+            let mut s = copy::shelf_loaves(live.loaves.len());
+            for d in live.loaves.iter().take(3) {
+                s.push_str(&format!(
+                    "\n#{} {} \u{b7} {}",
+                    d.body.number,
+                    copy::date(
+                        jiff::Timestamp::from_second(d.body.loaf.baked_at_unix).unwrap_or(r.now),
+                        tz
+                    ),
+                    copy::crumb_word(d.body.loaf.attrs.crumb_type)
+                ));
+            }
+            s
+        };
+        for (i, part) in loaves.split('\n').enumerate() {
+            row(
+                if i == 0 { copy::LABEL_LOAVES } else { "" },
+                part.to_string(),
+                th.text,
+                &mut lines,
+            );
+        }
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(format!(" {}", copy::LABEL_JOURNAL), th.dim));
+        if live.journal_tail.is_empty() {
+            for part in wrap(
+                &copy::journal_empty(live.name()),
+                w.saturating_sub(2).max(8),
+            ) {
+                lines.push(Line::styled(format!(" {part}"), th.dim));
+            }
+        }
+        for e in live.journal_tail.iter().rev().take(2) {
+            lines.push(Line::styled(
+                format!(
+                    " {}  {}",
+                    copy::clock(e.at, tz),
+                    copy::actor_label(&e.actor, viewer)
+                ),
+                th.accent,
+            ));
+            for part in wrap(&e.text, w.saturating_sub(2).max(8))
+                .into_iter()
+                .take(3)
+            {
+                lines.push(Line::styled(format!(" {part}"), th.text));
+            }
+        }
+    }
+    // At the tall panel the colony's line sits at the foot, under everything.
+    if inner.height >= 34 {
+        let rows = lines.len() as u16;
+        let quip_rows = 3u16;
+        let note_rows = 4u16;
+        let want = inner.height.saturating_sub(quip_rows + note_rows);
+        for _ in rows..want {
+            lines.push(Line::raw(""));
+        }
+    }
     lines.push(Line::raw(""));
     let quip = copy::quip(
         r.obs.phase,
@@ -513,6 +684,7 @@ fn draw_panel(
 fn draw_strip(
     live: &Live,
     minis: &mut [crate::tui::app::Mini],
+    loaves: &mut [ShelfLoaf],
     area: Rect,
     buf: &mut Buffer,
     th: &Theme,
@@ -526,20 +698,60 @@ fn draw_strip(
     let mut x = area.x + 1;
     if !minis.is_empty() {
         buf.set_string(x, top, copy::LABEL_SHELF, th.dim);
-        let jar_w = 22u16;
-        let jar_h = area.height.saturating_sub(5);
+        // Narrow and tall, so the jar fills its picture; the name goes
+        // underneath rather than on a label too small to read.
+        let jar_w = 14u16;
+        let jar_h = area.height.saturating_sub(4);
         for m in minis.iter_mut() {
             let r = Rect::new(x, top + 1, jar_w, jar_h);
             m.view.render(&m.scene, env, caps, r, buf);
-            let name: String = m.name.chars().take(jar_w as usize).collect();
+            let name: String = m.name.chars().take(jar_w as usize + 3).collect();
             buf.set_string(x, top + 1 + jar_h, name, th.text);
             let tag = match &m.keeper {
-                Actor::Human => copy::KEPT_BY_HUMAN.to_string(),
+                Actor::Human => copy::phase_label(m.obs.phase).to_string(),
                 a => a.to_string(),
             };
-            let tag: String = tag.chars().take(jar_w as usize).collect();
+            let tag: String = tag.chars().take(jar_w as usize + 3).collect();
             buf.set_string(x, top + 2 + jar_h, tag, th.dim);
-            x += jar_w + 2;
+            x += jar_w + 3;
+        }
+        x += 1;
+    }
+    // Recent loaves on the shelf, when there are any and room for them.
+    let loaf_w = 20u16;
+    let room = (area.x + area.width).saturating_sub(x + 1);
+    if !loaves.is_empty() && room >= loaf_w + 18 {
+        buf.set_string(x, top, copy::LABEL_LOAVES, th.dim);
+        let fit = ((room - 18) / (loaf_w + 2)).max(1) as usize;
+        let h = area.height.saturating_sub(5).min(8);
+        for l in loaves.iter_mut().take(fit) {
+            let r = Rect::new(x, top + 1, loaf_w, h);
+            l.view.render(
+                &sourdough_render::BakeShot::Exterior(
+                    &l.loaf,
+                    sourdough_render::ExteriorAngle::ThreeQuarter,
+                ),
+                env,
+                caps,
+                r,
+                buf,
+            );
+            buf.set_string(
+                x,
+                top + 1 + h,
+                format!(
+                    "#{} {}",
+                    l.number,
+                    copy::crumb_word(l.loaf.attrs.crumb_type)
+                ),
+                th.text,
+            );
+            let mut note = l.loaf.tasting_note.clone();
+            if note.chars().count() > loaf_w as usize {
+                note = note.chars().take(loaf_w as usize - 1).collect::<String>() + "\u{2026}";
+            }
+            buf.set_string(x, top + 2 + h, note, th.dim);
+            x += loaf_w + 2;
         }
         x += 1;
     }
@@ -578,7 +790,7 @@ fn draw_strip(
     }
 }
 
-fn caption(buf: &mut Buffer, scene: Rect, th: &Theme, text: &str, style: Style) {
+pub fn caption(buf: &mut Buffer, scene: Rect, th: &Theme, text: &str, style: Style) {
     let max_w = scene.width.saturating_sub(4).max(10) as usize;
     let parts = wrap(text, max_w.saturating_sub(4));
     let w = parts.iter().map(|p| p.chars().count()).max().unwrap_or(0) as u16 + 4;
@@ -674,7 +886,7 @@ fn draw_reveal(buf: &mut Buffer, scene: Rect, th: &Theme, text: &str, t: f64) {
 
 // ----------------------------------------------------------------- overlays
 
-fn centered(area: Rect, w: u16, h: u16) -> Rect {
+pub fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
     Rect::new(
@@ -685,7 +897,7 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     )
 }
 
-fn boxed(buf: &mut Buffer, r: Rect, th: &Theme, title: &str) -> Rect {
+pub fn boxed(buf: &mut Buffer, r: Rect, th: &Theme, title: &str) -> Rect {
     Clear.render(r, buf);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -890,7 +1102,7 @@ fn flour_colour(i: usize) -> sourdough_sim::Rgb {
 
 // ----------------------------------------------------------------- shelf
 
-fn screen_frame(area: Rect, buf: &mut Buffer, th: &Theme, title: &str, help: &str) -> Rect {
+pub fn screen_frame(area: Rect, buf: &mut Buffer, th: &Theme, title: &str, help: &str) -> Rect {
     let body = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
     let inner = boxed(buf, body, th, title);
     buf.set_stringn(

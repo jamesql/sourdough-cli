@@ -141,28 +141,47 @@ pub(crate) fn steam(
     if amount <= 0.01 {
         return;
     }
-    let n = (6.0 + 18.0 * amount) as i32;
+    // Each wisp is a thin ribbon traced up a wavering line: narrow where it
+    // leaves the loaf, widening and fading as it climbs, with denser puffs
+    // travelling up it. Wisps are born and die on their own clocks, so the
+    // whole plume never pulses at once.
+    let n = (3.0 + 6.0 * amount).round() as i32;
     let span = (x1 - x0).max(1.0);
+    let segs = ((rise / 1.2).ceil() as i32).clamp(6, 40);
+    let white = Lin::new(0.92, 0.92, 0.94);
     for i in 0..n {
         let hsh = |k: i32| hash01(i, k, seed ^ 0xa1);
-        let life = 2.6 + 2.0 * hsh(1);
-        let age = (t + hsh(2) * life).rem_euclid(life);
-        let a = age / life;
-        let px =
-            x0 + hsh(3) * span + (a * 4.0 + hsh(4) * 6.0).sin() * span * 0.04 + a * span * 0.08;
-        let py = y - a * rise;
-        let r = 1.5 + a * rise * 0.3;
-        let fade = smoothstep(0.0, 0.15, a) * (1.0 - smoothstep(0.45, 1.0, a));
-        let alpha = 0.09 * amount * fade;
-        c.soft_ellipse(
-            px,
-            py,
-            r * 1.3,
-            r,
-            r * 0.8,
-            Lin::new(0.92, 0.92, 0.94),
-            alpha,
-        );
+        let life = 3.2 + 2.4 * hsh(1);
+        let age = (t + hsh(2) * life).rem_euclid(life) / life;
+        // a wisp fades in, holds, and thins away
+        let life_k = smoothstep(0.0, 0.2, age) * (1.0 - smoothstep(0.65, 1.0, age));
+        if life_k <= 0.01 {
+            continue;
+        }
+        let born = ((t + hsh(2) * life) / life).floor() as i32;
+        let base = x0 + span * (0.08 + 0.84 * hash01(i, born, seed ^ 0xa3));
+        let lean = (hash01(i, born, seed ^ 0xa5) - 0.5) * span * 0.25 + span * 0.06;
+        let ph = hsh(4) * std::f32::consts::TAU;
+        let freq = 4.0 + 3.0 * hsh(5);
+        for k in 0..segs {
+            let s = (k as f32 + 0.5) / segs as f32;
+            // the ribbon is only as long as the wisp is old
+            let reach = (age * 1.6).min(1.0);
+            if s > reach {
+                break;
+            }
+            let wave = (s * freq + ph - t * 1.6).sin() * span * 0.05 * s
+                + (s * freq * 2.3 + ph * 1.7 - t * 2.4).sin() * span * 0.015;
+            let px = base + lean * s * s + wave;
+            let py = y - s * rise;
+            let r = 0.7 + s * rise * 0.16;
+            let puff = 0.65 + 0.35 * (s * 9.0 - t * 3.0 + ph).sin();
+            let fade = smoothstep(0.0, 0.12, s)
+                * (1.0 - s).powf(1.4)
+                * (1.0 - smoothstep(0.8, 1.0, s / reach.max(0.01)) * 0.6);
+            let alpha = 0.075 * amount * life_k * fade * puff * (1.6 / (0.8 + r * 0.4)).min(1.4);
+            c.soft_ellipse(px, py, r, r * 1.1, r * 0.75, white, alpha);
+        }
     }
 }
 

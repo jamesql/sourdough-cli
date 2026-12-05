@@ -71,6 +71,7 @@ fn run_with(args: Vec<std::ffi::OsString>) -> i32 {
             return exit::OK;
         }
         Some(Command::Doctor) => return doctor(mode, &actor),
+        Some(Command::Timelapse(t)) => return crate::timelapse::run_cli(t, mode),
         Some(Command::Agent {
             cmd: crate::cli::AgentCmd::Guide,
         }) if mode != Mode::Json => {

@@ -436,3 +436,123 @@ fn an_unwritable_save_is_exit_8_and_the_hint_stays_quiet() {
     let o = k.run(&["prompt"]);
     assert_eq!(o.stdout, "");
 }
+
+#[test]
+fn agent_setup_prints_and_only_installs_with_yes() {
+    let k = Kitchen::new();
+    let fake = tempfile::tempdir().unwrap();
+    let home = fake.path().to_str().unwrap();
+    let env = [("HOME", home), ("USERPROFILE", home), ("CODEX_HOME", "")];
+    let claude = fake.path().join(".claude");
+
+    let o = k.run_env(&["agent", "setup", "claude-code"], &env);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    for want in [
+        "CLAUDE.md",
+        "settings.json",
+        "SessionStart",
+        "starter agent hint --as agent:claude-code",
+        "--as agent:claude-code",
+        "only printed",
+    ] {
+        assert!(o.stdout.contains(want), "{want}:\n{}", o.stdout);
+    }
+    assert!(!claude.exists(), "printing writes nothing");
+
+    let o = k.run_env(&["agent", "setup", "claude-code", "--install"], &env);
+    assert_eq!(o.code, 0);
+    assert!(o.stdout.contains("add --yes"), "{}", o.stdout);
+    assert!(!claude.exists(), "--install alone writes nothing");
+
+    // An existing settings file keeps what it had.
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(claude.join("settings.json"), r#"{"theme": "dark"}"#).unwrap();
+    let o = k.run_env(
+        &["agent", "setup", "claude-code", "--install", "--yes"],
+        &env,
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(o.stdout.contains("Done."), "{}", o.stdout);
+    let md = std::fs::read_to_string(claude.join("CLAUDE.md")).unwrap();
+    assert!(
+        md.contains("starter status --as agent:claude-code --text"),
+        "{md}"
+    );
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(claude.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(settings["theme"], "dark");
+    assert_eq!(
+        settings["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+        "starter agent hint --as agent:claude-code"
+    );
+    assert!(
+        claude.join("settings.json.before-starter").exists(),
+        "a backup"
+    );
+    let again = k.run_env(
+        &["agent", "setup", "claude-code", "--install", "--yes"],
+        &env,
+    );
+    assert!(
+        again.stdout.contains("Already installed"),
+        "{}",
+        again.stdout
+    );
+
+    // Gemini reads JSON from its hook; Cursor's hook is not relied on.
+    let o = k.run_env(&["agent", "setup", "gemini"], &env);
+    assert!(o.stdout.contains("--for gemini"), "{}", o.stdout);
+    assert!(o.stdout.contains("GEMINI.md"));
+    let o = k.run_env(&["agent", "setup", "cursor", "--json"], &env);
+    let v = o.json();
+    envelope(&v, "agent setup", true);
+    assert!(v["setup"]["hook"].is_null());
+    assert!(
+        v["setup"]["instructions"]["place"]
+            .as_str()
+            .unwrap()
+            .contains("User Rules")
+    );
+    assert!(
+        v["setup"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("unreliable")
+    );
+    let o = k.run_env(&["agent", "setup", "codex"], &env);
+    assert!(o.stdout.contains("[[hooks.SessionStart]]"), "{}", o.stdout);
+    assert!(o.stdout.contains("AGENTS.md"));
+}
+
+#[test]
+fn bake_breadbox_card_and_loaf_before_there_is_anything() {
+    let k = Kitchen::new();
+    let o = k.run(&["bake", "status"]);
+    assert_eq!(o.code, 3, "no starter yet");
+    let o = k.run(&["bake", "--recipe"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(o.stdout.contains("500 g"), "{}", o.stdout);
+    assert!(o.stdout.contains("Timeline at 21"), "{}", o.stdout);
+    let o = k.run(&["bake", "--recipe", "--hydration", "200"]);
+    assert_eq!(o.code, 2);
+    k.run(&["new", "--name", "Clint Yeastwood"]);
+    let o = k.run(&["bake", "start", "--json"]);
+    assert_eq!(o.code, 4);
+    let v = o.json();
+    envelope(&v, "bake start", false);
+    assert_eq!(v["error"]["kind"], "not_ready");
+    let o = k.run(&["bake", "--json"]);
+    assert_eq!(o.code, 0);
+    assert!(o.json()["bake"].is_null());
+    let o = k.run(&["breadbox"]);
+    assert_eq!(o.code, 0);
+    assert!(o.stdout.contains("empty"), "{}", o.stdout);
+    assert_eq!(k.run(&["card"]).code, 3);
+    assert_eq!(k.run(&["loaf", "SD1-NOPE"]).code, 2);
+    let o = k.run(&["timelapse"]);
+    assert_eq!(o.code, 4, "needs a terminal: {}", o.stderr);
+    assert!(o.stderr.contains("terminal"));
+    let o = k.run(&["timelapse", "--speed", "fast"]);
+    assert_eq!(o.code, 2);
+}

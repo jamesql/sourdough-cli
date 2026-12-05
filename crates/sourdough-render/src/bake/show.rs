@@ -300,26 +300,31 @@ pub(crate) fn card(
     let light = light_for(ctx);
     layer.clear();
     // exterior, left
-    let cam_l = fit(
+    let mut cam_l = fit(
         form,
         form.height,
-        (w * 0.04, h * 0.14, w * 0.48, h * 0.86),
+        (w * 0.03, h * 0.18, w * 0.44, h * 0.86),
         0.24,
         0.0,
     );
-    contact_shadow(c, &cam_l, form.half_len, form.half_wid);
-    let fr = model.frame(&p, &light, cam_l.view(), 0.0);
-    draw(layer, model, &fr, &cam_l, WHOLE, false);
-    // crumb, right
+    // crumb, right: the star of the card, drawn larger than the exterior
     let mut cam_r = fit(
         form,
         form.height,
-        (w * 0.52, h * 0.1, w * 0.96, h * 0.86),
+        (w * 0.47, h * 0.06, w * 0.98, h * 0.86),
         0.2,
         0.0,
     );
+    cam_r.scale = cam_r.scale.min(cam_l.scale * 1.3);
+    // stand both on one line, the pair centred in the frame
+    let top = cam_l.gy - cam_r.scale * form.height * 0.2f32.cos() * 1.04;
+    let bot = cam_l.gy + cam_l.scale * form.half_wid * 0.24f32.sin();
+    let shift = (h * 0.53 - (top + bot) * 0.5).min(0.0);
+    cam_l.gy += shift;
     cam_r.gy = cam_l.gy;
-    cam_r.scale = cam_r.scale.min(cam_l.scale);
+    contact_shadow(c, &cam_l, form.half_len, form.half_wid);
+    let fr = model.frame(&p, &light, cam_l.view(), 0.0);
+    draw(layer, model, &fr, &cam_l, WHOLE, false);
     contact_shadow(c, &cam_r, form.half_len, form.half_wid * 0.5);
     half_with_face(layer, model, crumb, &p, &cam_r, false, ctx);
     layer.composite(c);

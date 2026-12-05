@@ -216,6 +216,8 @@ pub(crate) struct StrokeHit {
     /// 0 at the ends of the stroke, 1 in the middle.
     pub taper: f32,
     pub weight: f32,
+    /// Distance along the stroke from its start, in world units.
+    pub along: f32,
 }
 
 /// Distance from world point (x, y) to the nearest stroke.
@@ -246,6 +248,7 @@ pub(crate) fn nearest_stroke(strokes: &[Stroke], form: &Form, x: f32, y: f32) ->
                     side: cross.signum() * s.ear_side,
                     taper: (along * std::f32::consts::PI).sin().max(0.0),
                     weight: s.weight,
+                    along: acc + t * len,
                 });
             }
             acc += len;

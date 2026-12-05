@@ -87,7 +87,7 @@ pub(crate) struct Model {
     flour: Vec<f32>,
     blister: Vec<f32>,
     blow: Vec<f32>,
-    crackle: Vec<f32>,
+    tear: Vec<f32>,
 }
 
 /// Per-frame look of the loaf.
@@ -173,7 +173,7 @@ impl Model {
             flour: vec![0.0; n],
             blister: vec![0.0; n],
             blow: vec![0.0; n],
-            crackle: vec![0.0; n],
+            tear: vec![0.0; n],
             spec: spec.clone(),
         };
         let st: Vec<Stroke> = strokes(spec.pattern, f.shape, seed);
@@ -198,6 +198,13 @@ impl Model {
                     m.side[k] = hit.side;
                     m.taper[k] = hit.taper;
                     m.weight[k] = hit.weight;
+                    // the torn crust in an opened score: stretched sheets
+                    // running along the cut, broken by cross tears
+                    let (a, d) = (hit.along, hit.d * hit.side.signum());
+                    let streak = noise2(a * 5.0, d * 60.0, seed ^ 0x51);
+                    let cross = noise2(a * 26.0, d * 9.0, seed ^ 0x53);
+                    let fleck = hash01(i as i32, j as i32, seed ^ 0x55);
+                    m.tear[k] = 0.55 * streak + 0.3 * cross + 0.35 * (fleck - 0.5);
                 }
                 // banneton flour: a spiral of cane rings, patchy
                 let ang = y.atan2(x) / std::f32::consts::TAU;
@@ -208,9 +215,8 @@ impl Model {
                 let centre = smoothstep(0.08, 0.3, rr);
                 // only what lay in the basket: the top and upper sides
                 let upper = 1.0 - smoothstep(0.72, 0.9, rr);
-                let dust = 0.18 + 0.55 * ring * centre;
-                let speck = 0.75 + 0.5 * hash01(i as i32, j as i32, seed ^ 0x29);
-                m.flour[k] = clamp01(spec.flour * dust * patch * speck * upper * 0.75);
+                let dust = 0.26 + 0.7 * ring * centre;
+                m.flour[k] = clamp01(spec.flour * dust * patch * upper);
                 // blisters: small bubbles, densest where the skin was stretched thin
                 if spec.blisters > 0.01 {
                     let w = worley(x * 26.0, y * 26.0, seed ^ 0x31);
@@ -224,10 +230,6 @@ impl Model {
                         m.blister[k] = m.blister[k].max(smoothstep(0.3, 0.1, w2.f1) * 0.8);
                     }
                 }
-                // fine crackle in the crust
-                let cr = noise2(x * 9.0, y * 9.0, seed ^ 0x41).abs();
-                let cmask = smoothstep(0.0, 0.5, fbm(x * 1.8, y * 1.8, 2, seed ^ 0x43));
-                m.crackle[k] = (1.0 - smoothstep(0.0, 0.035, cr)) * cmask;
                 if spec.blowout > 0.03 {
                     let da = (y.atan2(x) - blow_a + std::f32::consts::PI)
                         .rem_euclid(std::f32::consts::TAU)
@@ -261,6 +263,8 @@ impl Model {
         let mut alb = vec![Lin::BLACK; n];
         let mut gloss = vec![0.0f32; n];
         let mut cav = vec![0.0f32; n];
+        let mut bare = vec![0.0f32; n];
+        let mut flour = vec![0.0f32; n];
         let hgt = p.height.max(0.01);
         let open = clamp01(p.open);
         let ear = self.spec.ear;
@@ -274,48 +278,53 @@ impl Model {
             let edge = smoothstep(1.0, 0.72, self.rad[k]);
             let mut z = hgt * s + self.bump[k] * hgt * edge;
             let (d, tp, wgt) = (self.sd[k], self.taper[k], self.weight[k]);
+            // Across a score, from the front edge to the ear: the bloom (the
+            // opened, torn crust, paler and rough) sinking towards the cut;
+            // a steep wall under the ear; the crest, thin and burnt dark;
+            // then the ear's outer skin falling back to the dome.
             let mut bloom = 0.0;
             let mut lip = 0.0;
+            let mut hollow = 0.0;
+            let mut crest = 0.0;
             if wgt > 0.0 {
-                let w = (0.012 + (0.05 + 0.13 * ear) * open * wgt) * (0.3 + 0.7 * tp);
-                let depth = hgt * (0.04 + 0.14 * open) * wgt * tp * edge;
-                if d < w {
-                    let g = 1.0 - (d / w).powi(2);
-                    z -= depth * g;
-                    bloom = g;
-                }
-                if self.side[k] > 0.0 {
-                    let ew = (0.04 + 0.18 * ear * open) * wgt * (0.3 + 0.7 * tp);
-                    let eh = hgt * (0.04 + 0.3 * ear) * open * wgt * tp * edge;
-                    let q = (d - w * 0.7) / (ew + w * 0.3);
-                    if (0.0..1.0).contains(&q) {
-                        let lift = (q * std::f32::consts::PI).sin().powf(0.7) * (1.0 - q).sqrt();
-                        z += eh * lift;
-                        lip = smoothstep(0.55, 0.0, q) * smoothstep(-0.05, 0.12, q) * ear * open;
+                let sd = if self.side[k] > 0.0 { d } else { -d };
+                let lift = ear * open;
+                let wb = (0.016 + (0.08 + 0.17 * ear) * open * wgt) * (0.25 + 0.75 * tp);
+                let depth = hgt * (0.03 + 0.08 * open) * wgt * tp * edge;
+                let sc = (0.03 + 0.06 * lift) * (0.4 + 0.6 * tp);
+                let ew = (0.05 + 0.17 * lift) * wgt * (0.3 + 0.7 * tp);
+                let eh = hgt * (0.01 + 0.27 * ear) * open * wgt * tp.powf(0.6) * edge;
+                if sd < 0.0 {
+                    if sd > -wb {
+                        let u = -sd / wb;
+                        let g = 1.0 - u * u;
+                        z -= depth * g;
+                        bloom = smoothstep(1.0, 0.7, u);
+                        hollow = g * g;
                     }
+                } else if sd < sc {
+                    let u = sd / sc;
+                    z += -depth + (depth + eh) * smoothstep(0.0, 1.0, u);
+                    bloom = 1.0 - smoothstep(0.2, 0.6, u);
+                    lip = smoothstep(0.3, 0.65, u);
+                    // the underside of the flap, overhanging the bloom
+                    hollow = (0.8 - 0.5 * u)
+                        .max(smoothstep(0.35, 0.7, u) * smoothstep(1.0, 0.75, u) * lift);
+                } else if sd < sc + ew {
+                    let q = (sd - sc) / ew;
+                    z += eh * (1.0 - q) * (1.0 - q) * (1.0 + 2.0 * q);
+                    lip = smoothstep(0.5, 0.05, q);
+                    crest = smoothstep(0.3, 0.0, q);
                 }
+                lip *= smoothstep(0.05, 0.45, lift) * wgt;
+                crest *= smoothstep(0.3, 0.7, lift) * wgt;
             }
             let blow = self.blow[k];
             z -= blow * hgt * 0.06;
             z += self.blister[k] * 0.006 * (1.0 - p.dough);
             h[k] = z.max(0.002);
-            // colour: browning scale, then dough, flour, blisters, crackle
-            let b = p.crust + self.brown[k] * (0.4 + p.crust) + lip * 0.3
-                - bloom * (0.16 + 0.32 * p.crust)
-                + (s - 0.55) * 0.14
-                - blow * 0.22;
-            let mut c = grad.at(b);
-            // the opened score shows paler, rougher crust
-            if bloom > 0.0 || blow > 0.0 {
-                let rough = 0.9 + 0.2 * hash01(k as i32, 1, self.spec.seed);
-                c = c * rough;
-            }
-            if p.dough > 0.0 {
-                let raw = p.dough_col * (1.0 + 0.04 * self.brown[k]);
-                c = c.lerp(raw, p.dough);
-            }
             // texel-sized detail would smear down the steep sides; let the
-            // per-sample grain carry those
+            // per-sample grain and mottling carry those
             let (xk, yk) = (
                 self.x0 + ((k % nx) as f32 + 0.5) * self.ts,
                 self.y0 + ((k / nx) as f32 + 0.5) * self.ts,
@@ -325,17 +334,44 @@ impl Model {
                 .form
                 .dome_slope(xk, yk, self.spec.form.radius(xk, yk), hgt);
             let flat = 1.0 - smoothstep(0.9, 2.2, (sx * sx + sy * sy).sqrt());
-            let fl =
-                self.flour[k] * p.flour_k * (1.0 - bloom) * (1.0 - 0.7 * lip) * (1.0 - blow) * flat;
-            let toasted = flour_base.mix(grad.at(p.crust * 0.5), 0.25 * p.crust * (1.0 - p.dough));
-            c = c.lerp(toasted, fl);
-            let bl = self.blister[k] * (1.0 - p.dough) * (1.0 - fl) * flat;
+            let baked = 1.0 - p.dough;
+            // colour: browning scale, then dough, flour, blisters, crackle
+            let tear = self.tear[k];
+            let b = p.crust
+                + self.brown[k] * (0.4 + p.crust) * (0.3 + 0.7 * flat)
+                + lip * (0.12 + 0.5 * ear) * open
+                - bloom * (0.17 + 0.36 * p.crust) * (0.4 + 0.6 * open)
+                + bloom * tear * 0.45
+                + (s - 0.55) * 0.14
+                - blow * 0.22;
+            let mut c = grad.at(b);
+            // the opened score shows paler, rougher crust
+            if bloom > 0.0 || blow > 0.0 {
+                let rough = 1.0 + (0.3 * tear + 0.08) * bloom.max(blow) * baked;
+                c = c * rough;
+            }
+            if p.dough > 0.0 {
+                let raw = p.dough_col * (1.0 + 0.04 * self.brown[k]);
+                c = c.lerp(raw, p.dough);
+            }
+            let fl = self.flour[k]
+                * p.flour_k
+                * (1.0 - bloom)
+                * (1.0 - lip)
+                * (1.0 - blow)
+                * (1.0 - smoothstep(1.3, 3.6, (sx * sx + sy * sy).sqrt()));
+            let bl = self.blister[k] * baked * (1.0 - fl) * flat;
             // blisters: pale glossy bubbles on a darker ring
             c = c.lerp(c * 1.6 + Lin::gray(0.03), bl * 0.75);
-            c = c * (1.0 - 0.22 * self.crackle[k] * (1.0 - p.dough) * (1.0 - fl) * p.crust * flat);
             alb[k] = c;
-            gloss[k] = 0.025 + 0.30 * bl + 0.06 * p.dough * (1.0 - fl);
-            cav[k] = (bloom * (0.5 + 0.5 * open)).max(blow * 0.8);
+            flour[k] = fl;
+            // bare crust takes the mottling and crackle, applied per sample
+            bare[k] = baked * (1.0 - fl) * (1.0 - bloom) * (1.0 - 0.6 * lip) * (1.0 - blow);
+            gloss[k] = 0.025
+                + 0.30 * bl
+                + 0.06 * p.dough * (1.0 - fl)
+                + (0.07 * lip + 0.25 * crest) * baked;
+            cav[k] = (hollow * (0.35 + 0.45 * open)).max(blow * 0.8);
         }
         // light into the loaf's frame
         let l3 = |v: (f32, f32, f32)| {
@@ -393,6 +429,8 @@ impl Model {
                     alb: a,
                     gloss: gloss[k],
                     cav: cav[k],
+                    bare: bare[k],
+                    flour: flour[k],
                     sh,
                     gx,
                     gy,
@@ -421,6 +459,8 @@ impl Model {
             key_col: light.key_col,
             fill_col: light.fill_col,
             amb: light.amb,
+            crackle: smoothstep(0.3, 0.75, p.crust) * (1.0 - p.dough),
+            flour: flour_base.mix(grad.at(p.crust * 0.5), 0.25 * p.crust * (1.0 - p.dough)),
         }
     }
 }
@@ -455,6 +495,8 @@ struct Texel {
     alb: Lin,
     gloss: f32,
     cav: f32,
+    bare: f32,
+    flour: f32,
     sh: f32,
     gx: f32,
     gy: f32,
@@ -467,11 +509,36 @@ impl Texel {
             alb: self.alb.lerp(o.alb, t),
             gloss: self.gloss + (o.gloss - self.gloss) * t,
             cav: self.cav + (o.cav - self.cav) * t,
+            bare: self.bare + (o.bare - self.bare) * t,
+            flour: self.flour + (o.flour - self.flour) * t,
             sh: self.sh + (o.sh - self.sh) * t,
             gx: self.gx + (o.gx - self.gx) * t,
             gy: self.gy + (o.gy - self.gy) * t,
         }
     }
+}
+
+/// Surface coordinates for procedural detail: the footprint, with points on
+/// the sides pushed outwards by how far below the top they sit, so a texture
+/// keeps its proportions down a steep side instead of streaking.
+#[inline]
+fn unwrap(x: f32, y: f32, hz: f32, hgt: f32) -> (f32, f32) {
+    let rw = (x * x + y * y).sqrt().max(0.05);
+    let k = 1.0 + (hgt - hz).max(0.0) / rw;
+    (x * k, y * k)
+}
+
+/// A point on the surface under a camera ray: world position, footprint
+/// radius, height, and its texel cell with the bilinear weights.
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    x: f32,
+    y: f32,
+    r: f32,
+    hz: f32,
+    k: usize,
+    tx: f32,
+    ty: f32,
 }
 
 /// One frame of the surface: detail heights and texel looks, lit per sample.
@@ -488,23 +555,27 @@ pub(crate) struct Frame {
     key_col: Lin,
     fill_col: Lin,
     amb: Lin,
+    /// Strength of the crust crackle, from the browning.
+    crackle: f32,
+    /// Colour of the banneton flour on this crust.
+    flour: Lin,
 }
 
 impl Frame {
     /// (height, lit colour) at world (x, y): the exact dome plus bilinear
     /// detail, lit with the dome's exact normal so steep sides stay smooth.
     #[inline]
-    fn sample(&self, m: &Model, x: f32, y: f32) -> (f32, Lin) {
+    fn height(&self, m: &Model, x: f32, y: f32) -> Option<Hit> {
         let f = &self.form;
         let r = f.radius(x, y);
         let base = self.hgt * f.unit(r);
         if base <= 0.0 {
-            return (0.0, Lin::BLACK);
+            return None;
         }
         let fx = (x - m.x0) / m.ts - 0.5;
         let fy = (y - m.y0) / m.ts - 0.5;
         if fx < 0.0 || fy < 0.0 || fx >= (m.nx - 1) as f32 || fy >= (m.ny - 1) as f32 {
-            return (0.0, Lin::BLACK);
+            return None;
         }
         let (i, j) = (fx as usize, fy as usize);
         let (tx, ty) = (fx - i as f32, fy - j as f32);
@@ -513,6 +584,30 @@ impl Frame {
         let d0 = d[k] + (d[k + 1] - d[k]) * tx;
         let d1 = d[k + m.nx] + (d[k + m.nx + 1] - d[k + m.nx]) * tx;
         let hz = (base + d0 + (d1 - d0) * ty).max(0.004);
+        Some(Hit {
+            x,
+            y,
+            r,
+            hz,
+            k,
+            tx,
+            ty,
+        })
+    }
+
+    /// Lit colour at a surface point found by [`Frame::height`].
+    #[inline]
+    fn shade(&self, m: &Model, hit: &Hit) -> Lin {
+        let f = &self.form;
+        let Hit {
+            x,
+            y,
+            r,
+            hz,
+            k,
+            tx,
+            ty,
+        } = *hit;
         let t0 = self.tex[k].lerp(&self.tex[k + 1], tx);
         let t1 = self.tex[k + m.nx].lerp(&self.tex[k + m.nx + 1], tx);
         let t = t0.lerp(&t1, ty);
@@ -529,10 +624,31 @@ impl Frame {
         let zn = hz / self.hgt;
         let low = 1.0 - smoothstep(0.0, 0.3, zn);
         let ao = (0.62 + 0.38 * smoothstep(0.0, 0.22, zn)) * (1.0 - 0.5 * t.cav);
-        let alb = t.alb * Lin::new(1.0 - 0.18 * low, 1.0 - 0.24 * low, 1.0 - 0.3 * low);
+        let mut alb = t.alb * Lin::new(1.0 - 0.18 * low, 1.0 - 0.24 * low, 1.0 - 0.3 * low);
+        let (ux, uy) = unwrap(x, y, hz, self.hgt);
+        if t.bare > 0.01 {
+            // mottled browning and hairline crackle, in 3D so they hold on
+            // the steep sides instead of smearing into streaks
+            let sd = m.spec.seed;
+            let (u, v) = (ux * 5.0, uy * 5.0);
+            let mo =
+                0.6 * noise2(u, v, sd ^ 0x71) + 0.4 * noise2(u * 2.4 + 3.1, v * 2.4, sd ^ 0x73);
+            let cr = noise2(ux * 7.0, uy * 7.0, sd ^ 0x75).abs();
+            let crack = (1.0 - smoothstep(0.02, 0.11, cr)) * self.crackle;
+            let k = t.bare;
+            let dk = (mo * 1.1 + 0.45 * crack) * k;
+            alb = alb * Lin::new(1.0 - 0.4 * dk, 1.0 - 0.52 * dk, 1.0 - 0.62 * dk);
+        }
+        if t.flour > 0.01 {
+            // the dusting is matte and grainy: denser in drifts, specks at
+            // the thin edges
+            let sd = m.spec.seed ^ 0x2f;
+            let g = noise2(ux * 23.0, uy * 23.0, sd) + 0.7 * noise2(ux * 9.0, uy * 9.0, sd ^ 5);
+            let dust = clamp01(t.flour * (1.25 + 1.8 * g));
+            alb = alb.lerp(self.flour * (1.0 - 0.18 * low), dust);
+        }
         let lit = self.amb + self.key_col * (diff * t.sh) + self.fill_col * fl;
-        let col = alb * lit * ao + self.key_col * (spec * t.sh) + alb * self.key_col * rim;
-        (hz, col)
+        alb * lit * ao + self.key_col * (spec * t.sh) + alb * self.key_col * rim
     }
 }
 /// An orthographic camera: canvas-pixel placement of the world origin, scale
@@ -586,6 +702,16 @@ pub(crate) fn draw(
     }
     let (rs, rc) = cam.rot.sin_cos();
     let seed = m.spec.seed ^ 0x6a09_e667;
+    // A sample's colour is only worked out once something needs it: when it
+    // is visible, or when the next visible sample blends towards it.
+    let colour = |hit: &Hit| -> Lin {
+        // surface grain, unwrapped down the sides so it reads there too
+        let (ux, uy) = unwrap(hit.x, hit.y, hit.hz, fr.hgt);
+        let grain = 1.0
+            + 0.08 * noise2(ux * 26.0, uy * 26.0, seed)
+            + 0.04 * noise2(ux * 61.0, uy * 61.0, seed ^ 3);
+        fr.shade(m, hit) * grain
+    };
     for i in 0..layer.w {
         let mut xc = ((i as f32 + 0.5) / ss - cam.cx) / cam.scale;
         if mirror {
@@ -595,53 +721,57 @@ pub(crate) fn draw(
             continue;
         }
         let mut ybuf = f32::MAX;
-        let mut prev: Option<Lin> = None;
+        // the previous sample: its hit and, once worked out, its colour
+        let mut prev: Option<(Hit, Option<Lin>)> = None;
         let mut prev_y = y_lo;
-        let shade = |yc: f32| -> Option<(f32, Lin)> {
+        let probe = |yc: f32| -> Option<(f32, Hit)> {
             let (xw, yw) = (xc * rc - yc * rs, xc * rs + yc * rc);
-            let (hz, col) = fr.sample(m, xw, yw);
-            if hz <= 0.003 {
+            let hit = fr.height(m, xw, yw)?;
+            if hit.hz <= 0.003 {
                 return None;
             }
-            // surface grain in 3D, so it reads on the sides as well as the top
-            let grain = 1.0
-                + 0.08 * noise2(xw * 26.0 + hz * 9.0, yw * 26.0 - hz * 23.0, seed)
-                + 0.04 * noise2(xw * 61.0 - hz * 13.0, yw * 61.0 + hz * 41.0, seed ^ 3);
-            let sy = (cam.gy - cam.scale * (hz * ce + yc * se)) * ss;
-            Some((sy, col * grain))
+            let sy = (cam.gy - cam.scale * (hit.hz * ce + yc * se)) * ss;
+            Some((sy, hit))
         };
-        let mut emit = |sy: f32, col: Lin, yc: f32, ybuf: &mut f32, prev: &mut Option<Lin>| {
-            if *ybuf == f32::MAX {
-                // the front edge stands on the board
-                *ybuf = (cam.gy - cam.scale * yc * se) * ss;
-            }
-            if sy < *ybuf {
-                let top = sy.max(0.0);
-                let bot = ybuf.min(layer.h as f32);
-                let r0 = top.floor() as i32;
-                let r1 = bot.ceil() as i32;
-                let span = (bot - top).max(1e-3);
-                for r in r0..r1 {
-                    let mid = r as f32 + 0.5;
-                    let c = match *prev {
-                        Some(p) => col.lerp(p, clamp01((mid - top) / span)),
-                        None => col,
-                    };
-                    if r == r0 {
-                        let cover = (r as f32 + 1.0 - top).min(1.0);
-                        layer.blend(i as i32, r, c, cover);
-                    } else {
-                        layer.put(i as i32, r, c);
-                    }
+        let mut emit =
+            |sy: f32, hit: Hit, yc: f32, ybuf: &mut f32, prev: &mut Option<(Hit, Option<Lin>)>| {
+                if *ybuf == f32::MAX {
+                    // the front edge stands on the board
+                    *ybuf = (cam.gy - cam.scale * yc * se) * ss;
                 }
-                *ybuf = sy;
-            }
-            *prev = Some(col);
-        };
+                let mut col = None;
+                if sy < *ybuf {
+                    let c = colour(&hit);
+                    col = Some(c);
+                    let pc = prev
+                        .as_mut()
+                        .map(|(ph, pcol)| *pcol.get_or_insert_with(|| colour(ph)));
+                    let top = sy.max(0.0);
+                    let bot = ybuf.min(layer.h as f32);
+                    let r0 = top.floor() as i32;
+                    let r1 = bot.ceil() as i32;
+                    let span = (bot - top).max(1e-3);
+                    for r in r0..r1 {
+                        let mid = r as f32 + 0.5;
+                        let cc = match pc {
+                            Some(p) => c.lerp(p, clamp01((mid - top) / span)),
+                            None => c,
+                        };
+                        if r == r0 {
+                            let cover = (r as f32 + 1.0 - top).min(1.0);
+                            layer.blend(i as i32, r, cc, cover);
+                        } else {
+                            layer.put(i as i32, r, cc);
+                        }
+                    }
+                    *ybuf = sy;
+                }
+                *prev = Some((hit, col));
+            };
         let mut yc = y_lo;
         while yc <= y_hi {
-            match shade(yc) {
-                Some((sy, col)) => {
+            match probe(yc) {
+                Some((sy, hit)) => {
                     // steep sides: subdivide so each pixel gets its own sample
                     let first = ybuf == f32::MAX;
                     let jump = if first {
@@ -653,12 +783,12 @@ pub(crate) fn draw(
                         let n = (jump.ceil() as usize).min(32);
                         for s in 1..n {
                             let ys = prev_y + (yc - prev_y) * s as f32 / n as f32;
-                            if let Some((sy2, c2)) = shade(ys) {
-                                emit(sy2, c2, ys, &mut ybuf, &mut prev);
+                            if let Some((sy2, h2)) = probe(ys) {
+                                emit(sy2, h2, ys, &mut ybuf, &mut prev);
                             }
                         }
                     }
-                    emit(sy, col, yc, &mut ybuf, &mut prev);
+                    emit(sy, hit, yc, &mut ybuf, &mut prev);
                 }
                 None => prev = None,
             }

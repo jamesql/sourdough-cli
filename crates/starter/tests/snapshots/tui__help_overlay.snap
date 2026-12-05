@@ -3,7 +3,6 @@ source: crates/starter/tests/tui.rs
 expression: "text(&buf, Rect::new(40, 8, 60, 22))"
 ---
                                                       │ Fed
-                                                      │ Peak
 ╭ Keys ────────────────────────────────────────────────────╮
 │ f      feed with the last recipe                         │
 │ F      feed options: ratio, flour, hydration             │
@@ -12,7 +11,9 @@ expression: "text(&buf, Rect::new(40, 8, 60, 22))"
 │ h      pour off the hooch                                │
 │ r      move to the fridge, or back to the counter        │
 │ x      dry a flake backup (press twice)                  │
-│ b      bake (says why not, for now)                      │
+│ b      bake, or open the bake in progress                │
+│ l      the breadbox: every loaf                          │
+│ t      time-lapse: watch a sandbox week in a minute      │
 │ n      rename                                            │
 │ space  poke the jar                                      │
 │ j      journal                                           │
@@ -23,4 +24,3 @@ expression: "text(&buf, Rect::new(40, 8, 60, 22))"
 │                                                          │
 │ Real time: a day here is a day out there. Any key closes │
 │ this.                                                    │
-╰──────────────────────────────────────────────────────────╯

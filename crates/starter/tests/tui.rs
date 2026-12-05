@@ -431,7 +431,7 @@ fn snapshot_luxurious_strip_and_help() {
     // The journal half of the strip (the jars are pixels).
     s.push_str(&text(
         &buf,
-        Rect::new(strip.x + 26, strip.y, strip.width - 26, strip.height),
+        Rect::new(strip.x + 19, strip.y, strip.width - 19, strip.height),
     ));
     insta::assert_snapshot!("luxurious_panel_fridge", s);
     press(&mut app, KeyCode::Char('?'));
@@ -478,4 +478,360 @@ fn dump_kitchen_frames() {
             );
         }
     }
+}
+
+// ----------------------------------------------------------------- the bake
+
+#[test]
+fn b_says_why_not_until_ready_then_starts_a_bake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _clock) = fixture::app(dir.path(), "day3", (100, 30), caps()).unwrap();
+    press(&mut app, KeyCode::Char('b'));
+    assert!(app.note.as_ref().unwrap().text.contains("Not ready"));
+    assert!(matches!(app.screen, Screen::Kitchen));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, clock) = fixture::app(dir.path(), "ready", (100, 30), caps()).unwrap();
+    press(&mut app, KeyCode::Char('b'));
+    assert!(
+        matches!(app.overlay, Some(Overlay::Confirm(_))),
+        "asks first"
+    );
+    let screen = all_text(&draw(&mut app, (100, 30)));
+    assert!(screen.contains("Press b again"), "{screen}");
+    press(&mut app, KeyCode::Char('b'));
+    assert!(matches!(app.screen, Screen::Bake(_)));
+    let live = app.live.as_ref().unwrap();
+    assert_eq!(
+        live.bake.as_ref().unwrap().info.stage(),
+        sourdough_sim::BakeStage::Levain
+    );
+    fixture::settle(&mut app, &clock, 1.0);
+    let screen = all_text(&draw(&mut app, (100, 30)));
+    assert!(screen.contains("Clint Yeastwood's dough"), "{screen}");
+    assert!(screen.contains("levain building"), "{screen}");
+    assert!(screen.contains("mix the flour and water"), "{screen}");
+    // The recipe is a key away.
+    press(&mut app, KeyCode::Char('r'));
+    let screen = all_text(&draw(&mut app, (100, 30)));
+    assert!(screen.contains("500 g flour"), "{screen}");
+    // Back in the kitchen the dough sits beside the jar, with what is next.
+    press(&mut app, KeyCode::Esc);
+    let buf = draw(&mut app, (100, 30));
+    let lay = view::kitchen_layout(buf.area);
+    let panel = text(&buf, lay.panel.unwrap());
+    assert!(panel.contains("Dough"), "{panel}");
+    assert!(panel.contains("levain building"), "{panel}");
+    assert!(panel.contains("Next"), "{panel}");
+    let (_, dough) = view::split_scene(lay.scene, true, lay.bp);
+    let dough = dough.expect("a dough area beside the jar");
+    assert!(
+        text(&buf, dough).contains("mix the flour"),
+        "{}",
+        text(&buf, dough)
+    );
+    // It is really saved: a bake file, and the levain out of the jar.
+    let store = Store::open(Some(dir.path())).unwrap();
+    assert!(
+        store
+            .bake("clint yeastwood", clock.now())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn steps_from_the_bake_screen_and_the_dough_in_the_kitchen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, clock) = fixture::app(dir.path(), "bulk", (100, 30), caps()).unwrap();
+    let buf = draw(&mut app, (100, 30));
+    let panel = text(&buf, view::kitchen_layout(buf.area).panel.unwrap());
+    assert!(panel.contains("bulk fermentation"), "{panel}");
+    press(&mut app, KeyCode::Char('b'));
+    assert!(matches!(app.screen, Screen::Bake(_)));
+    let screen = all_text(&draw(&mut app, (100, 30)));
+    assert!(screen.contains("shape a batard"), "{screen}");
+    assert!(screen.contains("Rise"), "{screen}");
+    // Enter takes the selected (due) step: shaping ends bulk.
+    press(&mut app, KeyCode::Enter);
+    let stage = app
+        .live
+        .as_ref()
+        .unwrap()
+        .bake
+        .as_ref()
+        .unwrap()
+        .info
+        .stage();
+    assert_eq!(stage, sourdough_sim::BakeStage::BenchRest);
+    assert!(app.note.as_ref().unwrap().text.contains("Bulk ended"));
+    // A step out of order is not offered; a number picks from the list.
+    fixture::settle(&mut app, &clock, 0.5);
+    press(&mut app, KeyCode::Char('1'));
+    let stage = app
+        .live
+        .as_ref()
+        .unwrap()
+        .bake
+        .as_ref()
+        .unwrap()
+        .info
+        .stage();
+    assert_eq!(stage, sourdough_sim::BakeStage::Proof);
+    // Giving up asks twice.
+    press(&mut app, KeyCode::Char('x'));
+    assert!(matches!(app.overlay, Some(Overlay::Confirm(_))));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(app.live.as_ref().unwrap().bake.is_some());
+}
+
+#[test]
+fn slicing_plays_the_reveal_and_lands_on_the_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, clock) = fixture::app(dir.path(), "cooling", (140, 40), caps()).unwrap();
+    press(&mut app, KeyCode::Char('b'));
+    press(&mut app, KeyCode::Enter); // slice it
+    assert!(matches!(app.screen, Screen::Verdict(_)));
+    assert!(app.live.as_ref().unwrap().bake.is_none());
+    // The knife: the loaf's name over the picture, no verdict yet.
+    fixture::settle(&mut app, &clock, 0.5);
+    let screen = all_text(&draw(&mut app, (140, 40)));
+    assert!(screen.contains("Loaf #1 from Clint Yeastwood"), "{screen}");
+    assert!(screen.contains("The knife goes in"), "{screen}");
+    assert!(!screen.contains("Oven spring"));
+    // Halfway through the words: the meters, not yet the tasting note.
+    fixture::settle(&mut app, &clock, 9.5);
+    let screen = all_text(&draw(&mut app, (140, 40)));
+    assert!(screen.contains("Oven spring"), "{screen}");
+    assert!(!screen.contains("Tasting note"), "{screen}");
+    // The end: causes in plain words, the tasting note, the code.
+    fixture::settle(&mut app, &clock, 12.0);
+    let screen = all_text(&draw(&mut app, (140, 40)));
+    for want in ["Why", "Tasting note", "Code SD1-", "Proof"] {
+        assert!(screen.contains(want), "{want}: {screen}");
+    }
+    // Enter replays from the knife; esc goes home; the loaf is in the breadbox.
+    press(&mut app, KeyCode::Enter);
+    fixture::settle(&mut app, &clock, 0.3);
+    let screen = all_text(&draw(&mut app, (140, 40)));
+    assert!(screen.contains("The knife goes in"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen, Screen::Kitchen));
+    assert_eq!(app.live.as_ref().unwrap().loaves.len(), 1);
+    let screen = all_text(&draw(&mut app, (140, 40)));
+    assert!(
+        screen.contains("#1 open") || screen.contains("#1 "),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_breadbox_shows_every_loaf_and_replays_the_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, clock) = fixture::app(dir.path(), "baked", (100, 30), caps()).unwrap();
+    press(&mut app, KeyCode::Char('l'));
+    assert!(matches!(app.screen, Screen::Breadbox(_)));
+    fixture::settle(&mut app, &clock, 0.5);
+    let screen = all_text(&draw(&mut app, (100, 30)));
+    for want in [
+        "The breadbox",
+        "#1 Clint Yeastwood",
+        "starter age",
+        "kept by human",
+        "Oven spring",
+    ] {
+        assert!(screen.contains(want), "{want}: {screen}");
+    }
+    press(&mut app, KeyCode::Char('v')); // the crumb instead of the turning loaf
+    draw(&mut app, (100, 30));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen, Screen::Verdict(_)));
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        matches!(app.screen, Screen::Breadbox(_)),
+        "back to the breadbox"
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen, Screen::Kitchen));
+
+    // An empty breadbox says how to fill it.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _clock) = fixture::app(dir.path(), "peak", (100, 30), caps()).unwrap();
+    press(&mut app, KeyCode::Char('l'));
+    let screen = all_text(&draw(&mut app, (100, 30)));
+    assert!(screen.contains("The breadbox is empty"), "{screen}");
+}
+
+#[test]
+fn every_bake_screen_draws_at_every_size_without_panicking() {
+    let sizes = [
+        (40u16, 12u16),
+        (60, 20),
+        (80, 24),
+        (100, 30),
+        (140, 40),
+        (220, 60),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for scenario in fixture::BAKE_SCENARIOS.iter().chain(["baked"].iter()) {
+        let home = dir.path().join(scenario);
+        let (mut app, clock) = fixture::app(&home, scenario, (100, 30), caps()).unwrap();
+        for size in sizes {
+            app.update(Msg::Resize(size.0, size.1));
+            draw(&mut app, size);
+        }
+        press(
+            &mut app,
+            KeyCode::Char(if *scenario == "baked" { 'l' } else { 'b' }),
+        );
+        for size in sizes {
+            app.update(Msg::Resize(size.0, size.1));
+            draw(&mut app, size);
+        }
+        if *scenario == "cooling" {
+            press(&mut app, KeyCode::Enter);
+            for t in [0.2f32, 4.0, 6.0, 14.0] {
+                fixture::settle(&mut app, &clock, t);
+                for size in sizes {
+                    draw(&mut app, size);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_demo_timelapse_bakes_a_loaf_deterministically_in_a_sandbox() {
+    use sourdough::cli::{ScriptArg, TimelapseArgs};
+    let args = TimelapseArgs {
+        script: ScriptArg::Demo,
+        seed: 7,
+        ..Default::default()
+    };
+    let mut seen = Vec::new();
+    let mut shots: Vec<String> = Vec::new();
+    let p = sourdough::timelapse::run_offscreen(&args, (100, 30), caps(), 15.0, 200.0, |p| {
+        let name = match &p.app.screen {
+            Screen::Kitchen => "kitchen",
+            Screen::Bake(_) => "bake",
+            Screen::Verdict(_) => "verdict",
+            _ => "other",
+        };
+        if seen.last() != Some(&name) {
+            seen.push(name);
+        }
+        if (p.real * 15.0).round() as i64 % 150 == 0 {
+            shots.push(all_text(&draw(&mut p.app, (100, 30))));
+        }
+    })
+    .unwrap();
+    assert!(p.done(), "finished in {:.0} s", p.real);
+    assert!(
+        (45.0..95.0).contains(&p.real),
+        "about a minute, not {:.0} s",
+        p.real
+    );
+    assert_eq!(seen, ["kitchen", "bake", "verdict"]);
+    assert_eq!(p.app.store.breadbox().unwrap().len(), 1, "a baked loaf");
+    // A sandbox: a temporary directory, never the real saves.
+    assert!(p.app.store.paths().data.starts_with(std::env::temp_dir()));
+    assert!(
+        shots.iter().all(|s| s.contains("TIME-LAPSE")),
+        "always labelled"
+    );
+    // The same seed plays the same frames.
+    let mut again: Vec<String> = Vec::new();
+    sourdough::timelapse::run_offscreen(&args, (100, 30), caps(), 15.0, 200.0, |p| {
+        if (p.real * 15.0).round() as i64 % 150 == 0 {
+            again.push(all_text(&draw(&mut p.app, (100, 30))));
+        }
+    })
+    .unwrap();
+    assert_eq!(shots, again);
+}
+
+#[test]
+fn the_other_timelapse_scripts_play_to_their_end() {
+    use sourdough::cli::{ScriptArg, TimelapseArgs};
+    for (script, want) in [
+        (ScriptArg::Neglect, "memorial"),
+        (ScriptArg::Bake, "verdict"),
+        (ScriptArg::Rescue, "kitchen"),
+    ] {
+        let args = TimelapseArgs {
+            script,
+            seed: 3,
+            speed: Some("1d=2s".into()),
+            ..Default::default()
+        };
+        let p = sourdough::timelapse::run_offscreen(&args, (100, 30), caps(), 10.0, 300.0, |_| {})
+            .unwrap();
+        assert!(p.done(), "{script:?} ends ({:.0} s)", p.real);
+        let end = match &p.app.screen {
+            Screen::Memorial(_) => "memorial",
+            Screen::Verdict(_) => "verdict",
+            Screen::Kitchen => "kitchen",
+            _ => "other",
+        };
+        assert_eq!(end, want, "{script:?}");
+    }
+}
+
+/// Writes the bake screens, the verdict and the breadbox at the three
+/// reference sizes to `target/tmp/frames/`.
+#[test]
+fn dump_bake_frames() {
+    let dir = frames_dir();
+    for size in [(80u16, 24u16), (100, 30), (140, 40)] {
+        let tag = format!("{}x{}", size.0, size.1);
+        let shot = |scenario: &str, keys: &[KeyCode], after: f32, name: &str| {
+            let home = tempfile::tempdir().unwrap();
+            let (mut app, clock) = fixture::app(home.path(), scenario, size, caps()).unwrap();
+            for k in keys {
+                press(&mut app, *k);
+            }
+            fixture::settle(&mut app, &clock, after);
+            let area = Rect::new(0, 0, size.0, size.1);
+            let mut buf = Buffer::empty(area);
+            view::render(&mut app, area, &mut buf);
+            write_png(
+                &dir.join(format!("{name}_{tag}.png")),
+                &dump::buffer_image(&buf, 12),
+            );
+        };
+        for s in fixture::BAKE_SCENARIOS {
+            shot(s, &[], 0.5, &format!("kitchen-{s}"));
+            shot(s, &[KeyCode::Char('b')], 0.5, &format!("bake-{s}"));
+        }
+        for (t, n) in [
+            (0.6, "knife"),
+            (4.5, "slice"),
+            (9.5, "crumb"),
+            (30.0, "verdict"),
+        ] {
+            shot(
+                "cooling",
+                &[KeyCode::Char('b'), KeyCode::Enter],
+                t,
+                &format!("reveal-{n}"),
+            );
+        }
+        shot("baked", &[KeyCode::Char('l')], 1.0, "breadbox");
+        shot(
+            "baked",
+            &[KeyCode::Char('l'), KeyCode::Char('v')],
+            1.0,
+            "breadbox-crumb",
+        );
+        shot("baked", &[], 0.5, "kitchen-baked");
+    }
+}
+
+#[test]
+fn t_in_the_kitchen_asks_for_the_timelapse_but_not_from_inside_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _clock) = fixture::app(dir.path(), "peak", (100, 30), caps()).unwrap();
+    assert!(press(&mut app, KeyCode::Char('t')).contains(&Cmd::Timelapse));
+    app.allow_timelapse = false;
+    assert!(!press(&mut app, KeyCode::Char('t')).contains(&Cmd::Timelapse));
 }

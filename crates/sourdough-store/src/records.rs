@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
-use sourdough_sim::{Action, Env, FlakeJar, Outcome, Starter};
+use sourdough_sim::{
+    Action, Bake, BakeAction, BakeOutcome, BakeTimes, Env, FlakeJar, Loaf, Outcome, Recipe, Starter,
+};
 
 use crate::actor::Actor;
 use crate::fsutil::FORMAT_VERSION;
@@ -38,6 +40,12 @@ pub struct StarterFile {
     /// Journal entries per actor on their most recent local day, for the daily limit.
     #[serde(default)]
     pub journal_quota: BTreeMap<String, Quota>,
+    /// Loaves baked from this starter so far; the next loaf is number `loaves + 1`.
+    #[serde(default)]
+    pub loaves: u32,
+    /// Agents that have been shown the hand-off note for this starter (06 §5).
+    #[serde(default)]
+    pub handed_off: BTreeSet<Actor>,
 }
 
 impl StarterFile {
@@ -78,6 +86,51 @@ impl FlakeRecord {
     pub fn is_ready(&self, now: Timestamp) -> bool {
         now >= self.jar.ready_at
     }
+}
+
+/// `bakes/<starter-id>.json`: the one bake in progress for a starter, saved as
+/// a snapshot valid at `bake.as_of` and fast-forwarded by every reader, like
+/// the starter itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BakeFile {
+    pub version: u32,
+    /// The starter the levain came from; also the file name.
+    pub starter_id: String,
+    pub starter_name: String,
+    /// The starter's keeper when the bake started; permissions follow it.
+    pub keeper: Actor,
+    pub started_by: Actor,
+    /// The environment in force from `bake.as_of` onwards (as for a starter).
+    pub env: Env,
+    pub bake: Bake,
+    pub last_actor: Option<Actor>,
+    pub last_event_at: Option<Timestamp>,
+    /// Actors other than the keeper who have worked on the dough.
+    #[serde(default)]
+    pub carers: BTreeSet<Actor>,
+    /// When `starter agent hint` last mentioned this dough.
+    #[serde(default)]
+    pub hinted_at: Option<Timestamp>,
+}
+
+/// The body of a breadbox document for a loaf baked here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoafRecord {
+    /// 1, 2, 3... per starter.
+    pub number: u32,
+    pub starter_id: String,
+    pub starter_name: String,
+    pub keeper: Actor,
+    /// Who sliced it.
+    pub baker: Actor,
+    /// Everyone else who worked on the dough.
+    #[serde(default)]
+    pub carers: Vec<Actor>,
+    /// The shareable `SD1-` loaf code.
+    pub code: String,
+    pub recipe: Recipe,
+    pub times: BakeTimes,
+    pub loaf: Loaf,
 }
 
 /// A JSON document in `breadbox/`, wrapping a caller-defined body (the loaf type
@@ -150,6 +203,22 @@ pub enum EventKind {
     Buried {
         epitaph: Option<String>,
     },
+    /// A bake began with levain from this starter (the `TakeLevain` action is
+    /// logged just before it).
+    BakeStarted {
+        recipe: Recipe,
+    },
+    /// A step of the bake.
+    Bake {
+        action: BakeAction,
+        outcome: Box<BakeOutcome>,
+    },
+    /// The bake became a loaf, stored as `breadbox/<loaf_id>.json`.
+    Baked {
+        loaf_id: String,
+        number: u32,
+        code: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +272,27 @@ pub struct Created {
     pub file: StarterFile,
     /// `Some` when nothing was created and `file` is an existing starter.
     pub noop: Option<NoopReason>,
+}
+
+/// Result of `Store::bake_start`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BakeStarted {
+    pub bake: BakeFile,
+    /// The starter after the levain was taken.
+    pub starter: StarterFile,
+}
+
+/// Result of `Store::bake_act`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BakeActResult {
+    /// The bake after the step, as of `now`. Still returned once finished (sliced
+    /// or abandoned), though it is then no longer on disk.
+    pub bake: BakeFile,
+    pub outcome: BakeOutcome,
+    /// The loaf in the breadbox, after `Slice`.
+    pub loaf: Option<Doc<LoafRecord>>,
+    /// Whether the bake is over and its file removed.
+    pub finished: bool,
 }
 
 /// Result of `Store::journal_add`.

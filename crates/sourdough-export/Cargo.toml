@@ -10,3 +10,9 @@ repository.workspace = true
 [dependencies]
 sourdough-sim = { path = "../sourdough-sim" }
 sourdough-render = { path = "../sourdough-render" }
+ratatui = { version = "0.30", default-features = false }
+png = "0.18"
+gif = { version = "0.14", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+jiff = { version = "0.2", default-features = false, features = ["std"] }

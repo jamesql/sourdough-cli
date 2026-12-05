@@ -1,7 +1,6 @@
-//! The oven: a cast-iron combo cooker on the rack above a burning element.
-//! The fire is the classic heat-propagation effect, replayed from a fixed
-//! number of seeded steps so it is a pure function of time; its glow warms
-//! the enamel walls. With the lid off the loaf rises on a damped spring
+//! The oven: a cast-iron combo cooker on the rack above a burner. The
+//! flames are procedural teardrop tongues, each flickering on its own clock,
+//! so the fire is a pure function of time; its glow warms the enamel walls. With the lid off the loaf rises on a damped spring
 //! towards its final height, the score opens into the ear and the crust
 //! browns, all from the `DoughObservation`.
 
@@ -15,7 +14,7 @@ use super::show::fit;
 use super::stage::{Ctx, steam};
 use crate::canvas::PixelCanvas;
 use crate::color::{Gradient, Lin, clamp01, smoothstep};
-use crate::noise::{hash2, noise2};
+use crate::noise::{hash01, noise2};
 
 /// The 37-step fire palette: black, red, orange, yellow, white.
 fn palette() -> &'static [Lin; 37] {
@@ -36,42 +35,52 @@ fn palette() -> &'static [Lin; 37] {
     })
 }
 
-const FIRE_FPS: f32 = 24.0;
-
-/// Heat field (0..36) of a `w` x `h` fire at time `t`: the propagation is
-/// replayed from cold over enough steps to reach steady state, with every
-/// random choice hashed from (x, y, step), so consecutive frames share
-/// history and the flames move continuously.
-pub(crate) fn fire_field(w: usize, h: usize, t: f32, seed: u32, power: f32) -> Vec<u8> {
-    let mut buf = vec![0u8; w * h];
-    if w < 3 || h < 2 {
-        return buf;
+/// Heat (0..1) of the burner flames at canvas pixel (`x`, `y`): a row of
+/// teardrop tongues rising from evenly spaced ports, each with its own
+/// flickering height, leaning and licking more towards the tip. A pure
+/// function of time; no two neighbouring tongues pulse together, so the
+/// band never flashes as a whole.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flame_heat(
+    x: f32,
+    y: f32,
+    base_y: f32,
+    fh: f32,
+    period: f32,
+    t: f32,
+    seed: u32,
+) -> f32 {
+    let yy = (base_y - y) / fh.max(1.0);
+    if !(0.0..1.0).contains(&yy) {
+        return 0.0;
     }
-    let k = (t.max(0.0) * FIRE_FPS).floor() as i64;
-    let warm = h as i64 + 4;
-    let top = (36.0 * clamp01(power)).round() as u8;
-    for x in 0..w {
-        buf[(h - 1) * w + x] = top;
+    let u0 = x / period;
+    // the whole tongue sways, the tip most
+    let sway = noise2(u0 * 0.45 + 7.0, t * 0.9, seed ^ 0x11) * 0.5 * yy * yy
+        + noise2(u0 * 1.3, yy * 2.5 - t * 3.1, seed ^ 0x13) * 0.2 * yy;
+    let u = u0 + sway;
+    let pid = u.floor();
+    let pi = pid as i32;
+    let du = u - pid - 0.5 - (hash01(pi, 2, seed) - 0.5) * 0.2;
+    // each tongue's own size and height, flickering
+    let wk = 0.8 + 0.45 * hash01(pi, 3, seed);
+    let ht = 0.32
+        + 0.3 * hash01(pi, 1, seed)
+        + 0.4 * (0.5 + 0.5 * noise2(pid * 3.7, t * 2.2, seed ^ 0x17));
+    let v = yy / ht;
+    if v >= 1.0 {
+        return 0.0;
     }
-    for step in (k - warm)..=k {
-        let s = (step as u32) ^ seed;
-        for y in 1..h {
-            for x in 0..w {
-                let src = y * w + x;
-                let p = buf[src];
-                if p == 0 {
-                    buf[src - w] = 0;
-                    continue;
-                }
-                let r = hash2(x as i32, y as i32, s);
-                let wind = (r & 3) as i32;
-                let dx = (x as i32 - wind + 1).clamp(0, w as i32 - 1) as usize;
-                let decay = (r >> 2 & 3) as u8 + u8::from((r >> 8) & 1 == 0);
-                buf[(y - 1) * w + dx] = p.saturating_sub(decay);
-            }
-        }
+    // licks of turbulence travelling up the flame
+    let turb = noise2(x * 0.35, y * 0.45 + t * 7.0, seed ^ 0x19) * 0.09 * (0.3 + v);
+    // a teardrop: rounded low down, drawn to a point
+    let width = 0.55 * wk * (1.0 - v).powf(0.8) * (0.35 + 2.2 * v).sqrt() + turb;
+    let edge = width - du.abs();
+    if edge <= 0.0 {
+        return 0.0;
     }
-    buf
+    let core = clamp01(edge / width.max(0.02));
+    clamp01(smoothstep(0.0, 0.07, edge) * (0.3 + 0.75 * core) * (1.0 - 0.55 * v))
 }
 
 /// Height of the loaf for a spring progress, on a damped spring: it
@@ -140,20 +149,27 @@ pub(crate) fn paint(
         0.35,
     );
 
-    // the element and its flames
+    // the burner and its flames
     let fw = c.width();
-    let fh = fire_h as usize;
-    let field = fire_field(fw, fh, t, ctx.seed, 0.88);
     let pal = palette();
-    for y in 0..fh {
+    let base_y = h - 1.0;
+    let period = (w / 11.0).max(4.0);
+    for y in (fire_top.max(0.0) as usize)..c.height() {
         for x in 0..fw {
-            let v = field[y * fw + x] as usize;
-            if v == 0 {
+            let q = flame_heat(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                base_y,
+                fire_h + 1.0,
+                period,
+                t,
+                ctx.seed,
+            );
+            if q <= 0.0 {
                 continue;
             }
-            let col = pal[v.min(36)];
-            let a = (v as f32 / 30.0).min(1.0);
-            c.blend(x as i32, fire_top as i32 + y as i32, col, a);
+            let col = pal[(q * 36.0).round().min(36.0) as usize];
+            c.blend(x as i32, y as i32, col * 1.15, smoothstep(0.0, 0.35, q));
         }
     }
     // the glowing coil along the bottom

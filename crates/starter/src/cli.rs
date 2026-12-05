@@ -1,8 +1,7 @@
 //! Command-line shape (05-cli-and-data §2). Behaviour lives in `commands`.
 //!
-//! Adding a command later (`bake`, `card`, `breadbox`, `timelapse`,
-//! `agent setup`): add a variant here, a `Command::name` arm, and a function
-//! in `commands` that returns a `Reply`.
+//! Adding a command: add a variant here, a `Command::name` arm, and a function
+//! in `commands` (or a module it dispatches to) that returns a `Reply`.
 
 use std::path::PathBuf;
 
@@ -158,6 +157,24 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// The real-time bake, one step per command
+    #[command(after_long_help = crate::copy::BAKE_HELP)]
+    Bake(BakeArgs),
+    /// The loaves you have baked
+    Breadbox {
+        /// Show at most this many, newest first
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Export a loaf card
+    Card(CardArgs),
+    /// Show a loaf from its SD1- loaf code
+    Loaf {
+        /// The SD1- loaf code
+        code: String,
+    },
+    /// Play a sandbox time-lapse in the kitchen (never touches your saves)
+    Timelapse(TimelapseArgs),
     /// One-line status for shell prompts: read-only and fast
     #[command(after_long_help = crate::copy::PROMPT_HELP)]
     Prompt(PromptArgs),
@@ -203,10 +220,20 @@ impl Command {
             } => "journal add",
             Command::Journal { .. } => "journal",
             Command::Memorial { .. } => "memorial",
+            Command::Bake(b) => match (&b.step, b.recipe) {
+                (None, true) => "bake recipe",
+                (None, false) => "bake status",
+                (Some(s), _) => s.name(),
+            },
+            Command::Breadbox { .. } => "breadbox",
+            Command::Card(_) => "card",
+            Command::Loaf { .. } => "loaf",
+            Command::Timelapse(_) => "timelapse",
             Command::Prompt(_) => "prompt",
             Command::Agent { cmd } => match cmd {
-                AgentCmd::Hint => "agent hint",
+                AgentCmd::Hint { .. } => "agent hint",
                 AgentCmd::Guide => "agent guide",
+                AgentCmd::Setup { .. } => "agent setup",
                 AgentCmd::On => "agent on",
                 AgentCmd::Off => "agent off",
             },
@@ -299,13 +326,227 @@ pub enum JournalCmd {
 #[derive(Debug, Subcommand)]
 pub enum AgentCmd {
     /// One factual line if care is due, otherwise nothing (for a session-start hook)
-    Hint,
+    Hint {
+        /// Shape the line for a tool's session-start hook (gemini and cursor read JSON)
+        #[arg(long = "for", value_enum, value_name = "TOOL")]
+        for_tool: Option<AgentTool>,
+    },
     /// Print the keeper's guide for agents
     Guide,
+    /// Print the instruction snippet and session-start hook for a tool, and where they go
+    Setup {
+        /// claude-code, codex, gemini or cursor
+        #[arg(value_enum)]
+        tool: AgentTool,
+        /// Write them into the tool's user-level files (with --yes)
+        #[arg(long)]
+        install: bool,
+        /// Confirm --install
+        #[arg(long, requires = "install")]
+        yes: bool,
+        /// The agent name to use (default: the tool's name)
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+    },
     /// Allow agents to look after starters
     On,
     /// Stop all agent actions
     Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AgentTool {
+    #[value(alias = "claude")]
+    ClaudeCode,
+    Codex,
+    #[value(alias = "gemini-cli")]
+    Gemini,
+    Cursor,
+}
+
+impl AgentTool {
+    /// The default agent name for `--as agent:<name>`.
+    pub fn agent_name(self) -> &'static str {
+        match self {
+            AgentTool::ClaudeCode => "claude-code",
+            AgentTool::Codex => "codex",
+            AgentTool::Gemini => "gemini",
+            AgentTool::Cursor => "cursor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Args, Default)]
+pub struct BakeArgs {
+    #[command(subcommand)]
+    pub step: Option<BakeCmd>,
+    /// Print the recipe in grams, with the timeline at your kitchen's temperature
+    #[arg(long)]
+    pub recipe: bool,
+    /// Dough hydration in percent, for --recipe (default 75)
+    #[arg(long, value_name = "PCT")]
+    pub hydration: Option<f64>,
+    /// Dough flour, for --recipe: white, wholewheat, rye, or a blend like white:80,wholewheat:20
+    #[arg(long)]
+    pub blend: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum ShapeArg {
+    Boule,
+    #[default]
+    Batard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum ScoreArg {
+    #[default]
+    #[value(alias = "slash")]
+    Single,
+    Cross,
+    Wheat,
+    Spiral,
+    Square,
+    None,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum BakeCmd {
+    /// What the dough is doing, which step is due, and when
+    Status,
+    /// Take levain from the starter and begin (it must be ready to bake)
+    Start {
+        /// Dough hydration in percent (default 75)
+        #[arg(long, value_name = "PCT")]
+        hydration: Option<f64>,
+        /// Dough flour: white, wholewheat, rye, or a blend like white:80,wholewheat:20
+        #[arg(long)]
+        blend: Option<String>,
+    },
+    /// Mix the dough's flour and water and leave it to autolyse
+    Mix,
+    /// Add the levain and salt; bulk fermentation starts
+    Levain,
+    /// One set of stretch and folds
+    Fold,
+    /// Pre-shape and shape (ends bulk)
+    Shape {
+        #[arg(long, value_enum, default_value = "batard")]
+        shape: ShapeArg,
+        /// How skilled the hands are, 0 to 1
+        #[arg(long, default_value_t = sourdough_sim::COMPETENT)]
+        skill: f64,
+    },
+    /// Into the banneton on the counter (or the fridge with --retard); from the fridge, back onto the counter
+    Proof {
+        /// Proof in the fridge overnight (a cold retard)
+        #[arg(long)]
+        retard: bool,
+    },
+    /// Score the top
+    Score {
+        #[arg(long, value_enum, default_value = "single")]
+        pattern: ScoreArg,
+        /// How steady the blade is, 0 to 1
+        #[arg(long, default_value_t = sourdough_sim::COMPETENT)]
+        skill: f64,
+    },
+    /// Into the preheated Dutch oven, lid on
+    Oven,
+    /// Take the lid off
+    Lid,
+    /// Out of the oven, onto the rack
+    Out,
+    /// Slice it and see the verdict
+    Slice,
+    /// Give up on this dough (the starter is fine)
+    Abandon {
+        /// Confirm
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+impl BakeCmd {
+    pub fn name(&self) -> &'static str {
+        match self {
+            BakeCmd::Status => "bake status",
+            BakeCmd::Start { .. } => "bake start",
+            BakeCmd::Mix => "bake mix",
+            BakeCmd::Levain => "bake levain",
+            BakeCmd::Fold => "bake fold",
+            BakeCmd::Shape { .. } => "bake shape",
+            BakeCmd::Proof { .. } => "bake proof",
+            BakeCmd::Score { .. } => "bake score",
+            BakeCmd::Oven => "bake oven",
+            BakeCmd::Lid => "bake lid",
+            BakeCmd::Out => "bake out",
+            BakeCmd::Slice => "bake slice",
+            BakeCmd::Abandon { .. } => "bake abandon",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum CardFormatArg {
+    #[default]
+    Ansi,
+    Txt,
+    Html,
+    Png,
+    Gif,
+}
+
+#[derive(Debug, Clone, Args, Default)]
+pub struct CardArgs {
+    /// Which loaf: #3 (or 3), a loaf id, an SD1- loaf code, or latest (default)
+    pub loaf: Option<String>,
+    /// ansi, txt, html, png or gif (default: ansi on a terminal, txt otherwise)
+    #[arg(long, value_enum)]
+    pub format: Option<CardFormatArg>,
+    /// Write to this file (png and gif default to loaf-<n>.<ext>)
+    #[arg(long, short = 'o', value_name = "FILE")]
+    pub out: Option<PathBuf>,
+    /// Put the card on the clipboard (OSC 52; ansi or txt)
+    #[arg(long)]
+    pub copy: bool,
+    /// Pixel size of the art in png and gif
+    #[arg(long, default_value_t = 4)]
+    pub scale: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum ScriptArg {
+    /// Adoption to first bake: the false rise, the quiet days, the real rise
+    #[default]
+    Week,
+    /// A mature starter left on the counter to die
+    Neglect,
+    /// Neglect, then nursed back to health
+    Rescue,
+    /// A whole bake, levain to slice
+    Bake,
+    /// A one-minute highlight reel
+    Demo,
+}
+
+#[derive(Debug, Clone, Args, Default)]
+pub struct TimelapseArgs {
+    /// Which story to play
+    #[arg(long, value_enum, default_value = "week")]
+    pub script: ScriptArg,
+    /// How fast: 1d=20s (a simulated day in 20 seconds), 1h=2s, ...
+    #[arg(long, value_name = "SIM=REAL")]
+    pub speed: Option<String>,
+    /// How many simulated days (week, neglect and rescue)
+    #[arg(long)]
+    pub days: Option<u32>,
+    /// Seed for the sandbox starter (the same seed plays the same frames)
+    #[arg(long, default_value_t = 7)]
+    pub seed: u64,
+    /// Loop forever (for a shop window)
+    #[arg(long)]
+    pub kiosk: bool,
 }
 
 fn grams(s: &str) -> Result<f64, String> {

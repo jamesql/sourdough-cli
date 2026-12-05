@@ -16,9 +16,14 @@ fn phases() -> Value {
         "hooch", "sluggish", "sour", "spoiling", "dead", "chilled", "dried"]})
 }
 
+fn bake_stages() -> Value {
+    json!({"enum": ["levain", "autolyse", "bulk", "bench_rest", "proof", "retard", "oven_lid_on",
+        "oven_lid_off", "cooling", "sliced", "lost"]})
+}
+
 pub fn schema() -> Value {
     let id = json!({"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}});
-    json!({
+    let mut v = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "starter --json output",
         "description": "Every --json output is one envelope. Commands add their own fields beside the common ones.",
@@ -34,7 +39,7 @@ pub fn schema() -> Value {
                     "noop_reason": {
                         "type": "object",
                         "properties": {
-                            "code": {"enum": ["already_fed", "journal_daily_limit", "starter_limit", "already_there"]},
+                            "code": {"enum": ["already_fed", "journal_daily_limit", "starter_limit", "already_there", "bake_in_progress", "already_done"]},
                             "message": {"type": "string"}
                         }
                     },
@@ -107,7 +112,10 @@ pub fn schema() -> Value {
                         "properties": {"request": {"type": "object"}, "outcome": {"type": "object"}, "seq": nullable("integer")}},
                     "recipe": {"type": "object", "description": "feed only", "properties": {
                         "keep_g": {"type": "number"}, "flour_g": {"type": "number"}, "water_g": {"type": "number"},
-                        "flour": {"type": "string"}, "ratio": {"type": "string"}, "hydration_pct": {"type": "number"}}}
+                        "flour": {"type": "string"}, "ratio": {"type": "string"}, "hydration_pct": {"type": "number"}}},
+                    "bake": {"description": "status only: the bake in progress, if any", "oneOf": [{"$ref": "#/$defs/bake"}, {"type": "null"}]},
+                    "handoff": {"type": "object", "description": "status only, once: the previous agent keeper's last journal entry",
+                        "properties": {"from": {"type": "string"}, "at": {"type": "string"}, "text": {"type": "string"}}}
                 }
             }
         },
@@ -143,5 +151,114 @@ pub fn schema() -> Value {
             "schema": {"allOf": [{"$ref": "#/$defs/envelope"}], "properties": {"schemas": {"type": "object"}}},
             "failure": {"allOf": [{"$ref": "#/$defs/envelope"}], "required": ["error"], "properties": {"ok": {"const": false}}}
         }
+    });
+    if let (Some(d), Value::Object(extra)) = (v["$defs"].as_object_mut(), bake_defs(&id)) {
+        d.extend(extra);
+    }
+    if let (Some(c), Value::Object(extra)) = (v["commands"].as_object_mut(), bake_commands()) {
+        c.extend(extra);
+    }
+    v
+}
+
+/// The bake, the loaf and their recipe.
+fn bake_defs(id: &Value) -> Value {
+    json!({
+            "recipe": {
+                "type": "object",
+                "properties": {
+                    "flour_g": {"type": "number"}, "water_g": {"type": "number"}, "levain_g": {"type": "number"},
+                    "salt_g": {"type": "number"}, "flour": {"type": "string"}, "hydration_pct": {"type": "number"},
+                    "starter_g": {"type": "number", "description": "taken from the starter for the levain"},
+                    "levain_build": {"type": ["object", "null"]}
+                }
+            },
+            "bake": {
+                "type": "object",
+                "description": "A bake in progress, as of now",
+                "properties": {
+                    "starter": id,
+                    "keeper": {"type": "string"}, "started_by": {"type": "string"},
+                    "started_at": {"type": "string", "format": "date-time"},
+                    "stage": bake_stages(),
+                    "stage_label": {"type": "string"},
+                    "stage_since": {"type": "string", "format": "date-time"},
+                    "stage_hours": {"type": "number"},
+                    "recipe": {"$ref": "#/$defs/recipe"},
+                    "dough": {"type": "object", "properties": {
+                        "rise": {"type": "number", "description": "volume relative to just mixed: 1.5 is half again"},
+                        "activity": {"type": "number"}, "gluten": {"type": "number"}, "folds": {"type": "integer"},
+                        "dome": {"type": "number"}, "shape": {"enum": ["boule", "batard", null]},
+                        "score_pattern": {"type": ["string", "null"]}, "crust_colour": {"type": "number"},
+                        "steam": {"type": "number"}, "in_fridge": {"type": "boolean"}}},
+                    "poke": {"enum": ["springs_back", "slow_spring", "stays_dented", null]},
+                    "auto_fridged": {"type": "boolean"},
+                    "description": {"type": "string"},
+                    "next": {"type": ["object", "null"], "properties": {
+                        "step": {"enum": ["mix", "levain", "fold", "shape", "proof", "proof --retard", "score", "oven", "lid", "out", "slice"]},
+                        "command": {"type": "string"},
+                        "due_now": {"type": "boolean"},
+                        "at": time(), "past_at": time()}},
+                    "forecast": {"type": "object", "properties": {
+                        "ready_at": time(), "past_at": time(), "next_fold_at": time(), "auto_fridge_at": time()}}
+                }
+            },
+            "loaf": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
+                    "code": {"type": "string", "pattern": "^SD1-"},
+                    "baked_at": {"type": "string", "format": "date-time"},
+                    "starter": {"type": "object", "properties": {"name": {"type": "string"}, "age_days": {"type": "integer"},
+                        "generation": {"type": "integer"}, "keeper": {"type": "string"}}},
+                    "shape": {"enum": ["boule", "batard"]}, "score_pattern": {"type": "string"},
+                    "flour": {"type": "object"}, "hydration_pct": {"type": "number"},
+                    "attrs": {"type": "object", "description": "0..1 except proof (-1 under .. +1 over)", "properties": {
+                        "proof": {"type": "number"}, "spring": {"type": "number"}, "ear": {"type": "number"},
+                        "crumb_open": {"type": "number"}, "crumb_irregularity": {"type": "number"},
+                        "crumb_type": {"enum": ["open_even", "tight", "fools_crumb", "collapsed", "dense"]},
+                        "crust_colour": {"type": "number"}, "blisters": {"type": "number"}, "sour": {"type": "number"},
+                        "acetic": {"type": "number"}, "depth": {"type": "number"}, "gummy": {"type": "number"},
+                        "blowout": {"type": "number"}}},
+                    "words": {"type": "object"},
+                    "causes": {"type": "array", "items": {"type": "object", "properties": {"about": {"type": "string"}, "text": {"type": "string"}}}},
+                    "tasting_note": {"type": "string"},
+                    "baker": {"type": "string"}, "carers": {"type": "array", "items": {"type": "string"}}
+                }
+            },
+            "bake_state": {
+                "description": "bake status, start, mix, levain, fold, shape, proof, score, oven, lid, out, abandon",
+                "allOf": [{"$ref": "#/$defs/envelope"}],
+                "properties": {
+                    "bake": {"oneOf": [{"$ref": "#/$defs/bake"}, {"type": "null"}]},
+                    "action": {"type": "object", "properties": {"request": {"type": "object"}, "outcome": {"type": "object"}}},
+                    "last_loaf": {"type": ["object", "null"]},
+                    "recipe": {"$ref": "#/$defs/recipe"}
+                }
+            }
+    })
+}
+
+/// The bake, breadbox, card, loaf and agent setup commands.
+fn bake_commands() -> Value {
+    json!({
+            "bake status": {"$ref": "#/$defs/bake_state"},
+            "bake slice": {"allOf": [{"$ref": "#/$defs/envelope"}], "description": "the verdict",
+                "properties": {"bake": {"type": "null"}, "loaf": {"$ref": "#/$defs/loaf"}}},
+            "bake recipe": {"allOf": [{"$ref": "#/$defs/envelope"}], "properties": {
+                "recipe": {"$ref": "#/$defs/recipe"}, "kitchen_c": {"type": "number"}, "text": {"type": "string"}}},
+            "breadbox": {"allOf": [{"$ref": "#/$defs/envelope"}], "properties": {
+                "loaves": {"type": "array", "items": {"$ref": "#/$defs/loaf"}, "description": "newest first"},
+                "count": {"type": "integer"}}},
+            "card": {"allOf": [{"$ref": "#/$defs/envelope"}], "properties": {"card": {"type": "object", "properties": {
+                "format": {"enum": ["ansi", "txt", "html", "png", "gif"]}, "number": {"type": ["integer", "null"]},
+                "code": {"type": "string"}, "id": {"type": ["string", "null"]}, "bytes": {"type": "integer"},
+                "path": {"type": "string", "description": "when written to a file"},
+                "text": {"type": "string", "description": "text formats printed to stdout"}}}}},
+            "loaf": {"allOf": [{"$ref": "#/$defs/envelope"}], "properties": {"loaf": {"$ref": "#/$defs/loaf"}}},
+            "agent setup": {"allOf": [{"$ref": "#/$defs/envelope"}], "properties": {"setup": {"type": "object", "properties": {
+                "tool": {"type": "string"}, "agent": {"type": "string"},
+                "instructions": {"type": "object"}, "hook": {"type": ["object", "null"]},
+                "notes": {"type": "array"}, "planned": {"type": "array"}, "installed": {"type": "array"}}}}}
     })
 }

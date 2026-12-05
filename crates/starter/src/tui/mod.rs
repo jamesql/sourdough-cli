@@ -6,9 +6,11 @@
 //! frame loop with synchronized output, and saving on the way out.
 
 pub mod app;
+pub mod bake;
 pub mod dump;
 pub mod fixture;
 pub mod view;
+pub mod view_bake;
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -175,29 +177,8 @@ pub fn run(store: Store, actor: Actor, starter: Option<String>) -> i32 {
     }
     let size = ratatui::crossterm::terminal::size().unwrap_or((80, 24));
 
-    install_panic_hook();
-    install_signal_handlers();
-    if enable_raw_mode().is_err() {
+    let Some((guard, mut terminal)) = enter() else {
         return crate::output::exit::UNEXPECTED;
-    }
-    let guard = TermGuard;
-    let mut out = io::stdout();
-    // XTPUSHTITLE, so the original title comes back on exit.
-    let _ = write!(out, "\x1b[22;0t");
-    if execute!(
-        out,
-        EnterAlternateScreen,
-        cursor::Hide,
-        EnableMouseCapture,
-        EnableFocusChange
-    )
-    .is_err()
-    {
-        return crate::output::exit::UNEXPECTED;
-    }
-    let mut terminal = match Terminal::new(CrosstermBackend::new(io::stdout())) {
-        Ok(t) => t,
-        Err(_) => return crate::output::exit::UNEXPECTED,
     };
 
     let mut app = App::new(
@@ -227,6 +208,114 @@ pub fn run(store: Store, actor: Actor, starter: Option<String>) -> i32 {
         Err(e) => {
             eprintln!("starter: {e}");
             crate::output::exit::UNEXPECTED
+        }
+    }
+}
+
+type Term = Terminal<CrosstermBackend<io::Stdout>>;
+
+/// Takes over the terminal: raw mode, the alternate screen, mouse and focus
+/// events, with every way out covered by the guard and the hooks.
+fn enter() -> Option<(TermGuard, Term)> {
+    install_panic_hook();
+    install_signal_handlers();
+    enable_raw_mode().ok()?;
+    let guard = TermGuard;
+    let mut out = io::stdout();
+    // XTPUSHTITLE, so the original title comes back on exit.
+    let _ = write!(out, "\x1b[22;0t");
+    execute!(
+        out,
+        EnterAlternateScreen,
+        cursor::Hide,
+        EnableMouseCapture,
+        EnableFocusChange
+    )
+    .ok()?;
+    let terminal = Terminal::new(CrosstermBackend::new(io::stdout())).ok()?;
+    Some((guard, terminal))
+}
+
+/// `starter timelapse`: plays a sandbox story in the terminal. Touches no saves.
+pub fn run_timelapse(args: &crate::cli::TimelapseArgs) -> i32 {
+    let detect = Detect::probe();
+    let caps = caps_from(&detect);
+    let size = ratatui::crossterm::terminal::size().unwrap_or((80, 24));
+    let Some((guard, mut terminal)) = enter() else {
+        return crate::output::exit::UNEXPECTED;
+    };
+    let rx = spawn_input();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        timelapse_loop(&mut terminal, &rx, args, size, caps)
+    }));
+    drop(guard);
+    DONE.store(true, Ordering::Relaxed);
+    match res {
+        Ok(Ok(())) => crate::output::exit::OK,
+        Ok(Err(e)) => {
+            eprintln!("starter: {e}");
+            crate::output::exit::UNEXPECTED
+        }
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Plays a time-lapse until it ends (or loops, with `--kiosk`), or until
+/// q, esc or ctrl+c. Space pauses.
+fn timelapse_loop<W: Write>(
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    rx: &mpsc::Receiver<Msg>,
+    args: &crate::cli::TimelapseArgs,
+    mut size: (u16, u16),
+    caps: Caps,
+) -> io::Result<()> {
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+    let new = |size| crate::timelapse::Player::new(args, size, caps).map_err(io::Error::other);
+    let mut player = new(size)?;
+    let mut last = Instant::now();
+    let mut paused = false;
+    terminal.clear()?;
+    loop {
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let dt = (now - last).as_secs_f64().min(0.25);
+        last = now;
+        if !paused {
+            player.step(dt);
+        }
+        if player.done() {
+            if args.kiosk {
+                player = new(size)?;
+            } else {
+                return Ok(());
+            }
+        }
+        queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+        terminal.draw(|f| view::draw(&mut player.app, f))?;
+        execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
+        let deadline = now + Duration::from_millis(33);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(Msg::Key(k)) => match k.code {
+                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                    KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                        return Ok(());
+                    }
+                    KeyCode::Char(' ') => paused = !paused,
+                    _ => {}
+                },
+                Ok(Msg::Resize(w, h)) => {
+                    size = (w, h);
+                    player.app.update(Msg::Resize(w, h));
+                    terminal.autoresize()?;
+                    terminal.clear()?;
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
         }
     }
 }
@@ -268,7 +357,7 @@ fn event_loop<W: Write>(
         let dt = now - last;
         last = now;
         for cmd in app.update(Msg::Tick(dt)) {
-            if apply(terminal, cmd)? {
+            if handle(terminal, &rx, app, cmd)? {
                 return Ok(());
             }
         }
@@ -287,7 +376,7 @@ fn event_loop<W: Write>(
                 Ok(msg) => {
                     let redraw = matches!(msg, Msg::Key(_) | Msg::Resize(..));
                     for cmd in app.update(msg) {
-                        if apply(terminal, cmd)? {
+                        if handle(terminal, &rx, app, cmd)? {
                             return Ok(());
                         }
                     }
@@ -306,6 +395,28 @@ fn event_loop<W: Write>(
     }
 }
 
+/// Carries out a command, playing the time-lapse from the kitchen in this
+/// terminal; `true` means leave the loop.
+fn handle<W: Write>(
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    rx: &mpsc::Receiver<Msg>,
+    app: &mut App,
+    cmd: Cmd,
+) -> io::Result<bool> {
+    if cmd != Cmd::Timelapse {
+        return apply(terminal, cmd);
+    }
+    let args = crate::cli::TimelapseArgs {
+        script: crate::cli::ScriptArg::Demo,
+        seed: 7,
+        ..Default::default()
+    };
+    timelapse_loop(terminal, rx, &args, app.size, app.caps)?;
+    terminal.clear()?;
+    app.say(crate::copy::TIMELAPSE_DONE);
+    Ok(STOP.load(Ordering::Relaxed))
+}
+
 /// Carries out a command; `true` means leave the loop.
 fn apply<W: Write>(terminal: &mut Terminal<CrosstermBackend<W>>, cmd: Cmd) -> io::Result<bool> {
     match cmd {
@@ -317,6 +428,8 @@ fn apply<W: Write>(terminal: &mut Terminal<CrosstermBackend<W>>, cmd: Cmd) -> io
             terminal.autoresize()?;
             terminal.clear()?;
         }
+        // Played by `event_loop`, which owns the app.
+        Cmd::Timelapse => {}
     }
     Ok(false)
 }

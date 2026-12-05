@@ -11,7 +11,7 @@ use sourdough_store::{
     ActResult, Actor, Config, KitchenConfig, KitchenMode, NoopReason, StarterFile, Store,
 };
 
-use crate::cli::{AgentCmd, Command, FeedArgs, FlourArg, Global, JournalCmd, SyncArgs};
+use crate::cli::{AgentCmd, AgentTool, Command, FeedArgs, FlourArg, Global, JournalCmd, SyncArgs};
 use crate::clock::Clock;
 use crate::copy;
 use crate::output::{CliError, Mode, Paint, Reply, exit};
@@ -63,8 +63,12 @@ impl Ctx {
 
     fn load_report(&self) -> Result<Report, CliError> {
         let id = self.target_id()?;
+        self.load_report_for(&id)
+    }
+
+    pub fn load_report_for(&self, id: &str) -> Result<Report, CliError> {
         let now = self.now();
-        let file = self.store.load(&id, now)?;
+        let file = self.store.load(id, now)?;
         Ok(self.report(file, now))
     }
 }
@@ -97,11 +101,21 @@ pub fn run(ctx: &Ctx, cmd: &Command) -> Result<Reply, CliError> {
             Some(JournalCmd::Add { text }) => journal_add(ctx, text),
         },
         Command::Memorial { bury, epitaph, yes } => memorial(ctx, *bury, epitaph.as_deref(), *yes),
+        Command::Bake(args) => crate::bakecmd::run(ctx, args),
+        Command::Breadbox { limit } => crate::loafcmd::breadbox(ctx, *limit),
+        Command::Card(args) => crate::loafcmd::card(ctx, args),
+        Command::Loaf { code } => crate::loafcmd::loaf(ctx, code),
         Command::Agent { cmd } => match cmd {
-            AgentCmd::Hint => Ok(agent_hint(ctx)),
+            AgentCmd::Hint { for_tool } => Ok(hook_shaped(agent_hint(ctx), *for_tool)),
             AgentCmd::Guide => Ok(Reply::new()
                 .say(AGENTS_GUIDE)
                 .field("guide", json!(AGENTS_GUIDE))),
+            AgentCmd::Setup {
+                tool,
+                install,
+                yes,
+                name,
+            } => crate::agentsetup::setup(*tool, name.as_deref(), *install, *yes),
             AgentCmd::On => agents_switch(ctx, true),
             AgentCmd::Off => agents_switch(ctx, false),
         },
@@ -111,9 +125,10 @@ pub fn run(ctx: &Ctx, cmd: &Command) -> Result<Reply, CliError> {
             Ok(Reply::new().say(pretty).field("schemas", s))
         }
         // Handled before dispatch: they write their own output.
-        Command::Prompt(_) | Command::Completions { .. } | Command::Doctor => {
-            Err(CliError::usage("not a headless reply command"))
-        }
+        Command::Prompt(_)
+        | Command::Completions { .. }
+        | Command::Doctor
+        | Command::Timelapse(_) => Err(CliError::usage("not a headless reply command")),
     }
 }
 
@@ -164,10 +179,47 @@ fn status(ctx: &Ctx, debug: bool) -> Result<Reply, CliError> {
     }
     reply.text = r.describe(Some(tz));
     reply.human = status_human(&r, tz, ctx.paint);
+    // A dough in progress is part of the picture.
+    if let Ok(Some(bf)) = ctx.store.bake(&r.file.id, ctx.now()) {
+        let info = crate::bakeinfo::BakeInfo::new(bf);
+        let (human, text) = crate::bakecmd::bake_words(&info, tz, ctx.paint);
+        reply.text.push_str(&format!("\n{text}"));
+        reply.human.push_str(&format!("\n{human}"));
+        reply = reply.field("bake", info.json());
+    }
+    if let Some((from, at, text)) = handoff(ctx, &r) {
+        let line = copy::handoff_note(&from, &copy::date(at, tz), &text);
+        reply.text.push_str(&format!("\n{line}"));
+        reply
+            .human
+            .push_str(&format!("\n{}", ctx.paint.accent(&line)));
+        reply = reply.field("handoff", json!({"from": from, "at": ts(at), "text": text}));
+    }
     if r.is_dead() {
         reply.error = Some(CliError::problem(exit::DEAD, copy::dead(r.name())));
     }
     Ok(reply)
+}
+
+/// The hand-off note (06 §5): the first time an agent looks at a starter it
+/// has never tended, the previous agent keeper's last journal entry.
+fn handoff(ctx: &Ctx, r: &Report) -> Option<(String, Timestamp, String)> {
+    if !ctx.actor.is_agent() || r.file.handed_off.contains(&ctx.actor) {
+        return None;
+    }
+    let events = ctx.store.events(&r.file.id).ok()?;
+    if events.iter().any(|e| e.actor == ctx.actor) {
+        return None;
+    }
+    let last = events.iter().rev().find_map(|e| match &e.event {
+        sourdough_store::EventKind::Journal { text } if e.actor.is_agent() => {
+            Some((e.actor.to_string(), e.at, text.clone()))
+        }
+        _ => None,
+    })?;
+    // Shown once: if it cannot be recorded, it is not shown either.
+    ctx.store.mark_handed_off(&r.file.id, &ctx.actor).ok()?;
+    Some(last)
 }
 
 /// An action's reply: its own line, then the resulting state (05 §1.3).
@@ -699,6 +751,9 @@ pub fn agent_hint(ctx: &Ctx) -> Reply {
             Some(n) => ctx.store.resolve(n).ok()?,
             None => ctx.store.active_id(&ctx.actor).ok()??,
         };
+        if let Some(line) = bake_hint(ctx, &id, now) {
+            return Some(line);
+        }
         let file = ctx.store.load(&id, now).ok()?;
         if let Some(h) = file.hinted_at {
             if now.duration_since(h) < HINT_EVERY {
@@ -730,4 +785,54 @@ pub fn agent_hint(ctx: &Ctx) -> Reply {
         Some(l) => silent.say(l.clone()).field("hint", json!(l)),
         None => silent,
     }
+}
+
+/// The hint about a dough whose next step is due (at most one per hour).
+fn bake_hint(ctx: &Ctx, id: &str, now: Timestamp) -> Option<String> {
+    let bf = ctx.store.bake(id, now).ok()??;
+    if bf
+        .hinted_at
+        .is_some_and(|h| now.duration_since(h) < sourdough_store::BAKE_HINT_EVERY)
+    {
+        return None;
+    }
+    let info = crate::bakeinfo::BakeInfo::new(bf);
+    let next = info.next?;
+    if !next.due(now) {
+        return None;
+    }
+    let as_flag = match &ctx.actor {
+        Actor::Human => String::new(),
+        a => format!(" --as {a}"),
+    };
+    let line = copy::bake_hint(
+        &info.file.starter_name,
+        copy::step_phrase(next.step),
+        &format!("starter bake {}{as_flag}", next.step.word()),
+    );
+    ctx.store.mark_bake_hinted(id, now).ok()?;
+    Some(line)
+}
+
+/// The hint as a tool's session-start hook wants it: plain for Claude Code and
+/// Codex, a JSON object for Gemini CLI and Cursor. Nothing when nothing is due.
+fn hook_shaped(mut r: Reply, tool: Option<AgentTool>) -> Reply {
+    let Some(line) = r
+        .fields
+        .get("hint")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+    else {
+        return r;
+    };
+    let shaped = match tool {
+        Some(AgentTool::Gemini) => json!({"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": line}})
+        .to_string(),
+        Some(AgentTool::Cursor) => json!({"additional_context": line}).to_string(),
+        _ => return r,
+    };
+    r.text = shaped.clone();
+    r.human = shaped;
+    r
 }

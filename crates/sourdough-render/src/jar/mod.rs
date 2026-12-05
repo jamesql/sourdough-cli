@@ -506,7 +506,7 @@ impl JarScene {
 
     fn cell_target(&self) -> usize {
         let s = &self.shown;
-        let n = (4.0 + 17.0 * s.activity + 7.0 * s.bubble_size * s.activity.sqrt())
+        let n = (4.0 + 22.0 * s.activity + 9.0 * s.bubble_size * s.activity.sqrt())
             * (1.0 - 0.85 * s.chill)
             * (1.0 - s.dead);
         n.max(0.0) as usize
@@ -515,7 +515,8 @@ impl JarScene {
     fn spawn_cell(&mut self) -> GasCell {
         let bs = self.shown.bubble_size;
         let u = self.rng.f32();
-        let r_target = (0.022 + 0.06 * bs) * (0.45 + 0.9 * u * u);
+        // mostly small pockets with the odd big one, as in a real starter
+        let r_target = (0.018 + 0.052 * bs) * (0.4 + 1.05 * u * u * u);
         // keep pockets mostly apart so they read as round bubbles, not stains;
         // try a few spots and keep the one with most clearance
         let level = self.shown.fill.max(0.05);

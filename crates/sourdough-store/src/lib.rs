@@ -26,16 +26,19 @@
 //! ```
 
 pub mod actor;
+mod bakes;
 pub mod config;
 pub mod error;
 mod fsutil;
 pub mod gift;
+pub mod loaf_code;
 pub mod paths;
 pub mod perms;
 pub mod records;
 mod store;
 
 pub use actor::{ACTOR_ENV, Actor};
+pub use bakes::{BAKE_HINT_EVERY, LoafRef};
 pub use config::{
     AgentConfig, CareConfig, ColorOverride, Config, DisplayConfig, KitchenConfig, KitchenMode,
     Motion, Units,
@@ -43,10 +46,11 @@ pub use config::{
 pub use error::{Result, StoreError};
 pub use fsutil::FORMAT_VERSION;
 pub use gift::{Gift, GiftError};
+pub use loaf_code::LoafCode;
 pub use paths::{HOME_ENV, Paths};
 pub use perms::{DenyReason, Op};
 pub use records::{
-    ActResult, Created, Doc, Event, EventKind, FlakeRecord, JournalEntry, JournalResult,
-    MemorialRecord, NoopReason, Quota, StarterFile,
+    ActResult, BakeActResult, BakeFile, BakeStarted, Created, Doc, Event, EventKind, FlakeRecord,
+    JournalEntry, JournalResult, LoafRecord, MemorialRecord, NoopReason, Quota, StarterFile,
 };
 pub use store::{FIRST_FEED_G, JOURNAL_MAX, JOURNAL_PER_DAY, LOCK_TIMEOUT, NAME_MAX, Store};

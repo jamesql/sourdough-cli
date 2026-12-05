@@ -289,6 +289,8 @@ fn glyph(c: char) -> [u8; 7] {
         '\u{b7}' | '\u{2022}' | '\u{25cf}' => g([0, 0, 0, 12, 12, 0, 0]),
         '\u{b0}' => g([12, 18, 18, 12, 0, 0, 0]),
         '\u{2026}' => g([0, 0, 0, 0, 0, 0, 21]),
+        '\u{25b0}' => g([0, 0, 15, 31, 30, 0, 0]),
+        '\u{25b1}' => g([0, 0, 15, 17, 30, 0, 0]),
         ' ' => g([0; 7]),
         c if c.is_ascii_lowercase() => glyph(c.to_ascii_uppercase()),
         // Anything else (the renderer's quadrant glyphs and the like): a mid-grey blob.

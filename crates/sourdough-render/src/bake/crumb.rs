@@ -36,6 +36,8 @@ struct Bubble {
     rb: f32,
     /// Cells in the same group have no membrane between them.
     group: u32,
+    /// How ragged the outline is: 0 for a gas cell, more for a rip.
+    rag: f32,
 }
 
 impl Bubble {
@@ -75,6 +77,8 @@ struct Look {
     gloss: f32,
     /// How much darker and denser the crumb looks towards the base.
     low: f32,
+    /// Height (0..1 of the face) of a compacted band at the base, 0 for none.
+    band: f32,
 }
 
 /// The gas cells of one loaf's cut face, in world units.
@@ -168,6 +172,7 @@ impl Crumb {
                 warp: 0.45,
                 gloss: 0.10 + 0.12 * open,
                 low: 0.0,
+                band: 0.0,
             },
             CrumbType::Tight => Look {
                 r_mean: 0.011 + 0.006 * open,
@@ -180,6 +185,7 @@ impl Crumb {
                 warp: 0.35,
                 gloss: 0.05,
                 low: 0.02,
+                band: 0.0,
             },
             CrumbType::FoolsCrumb => Look {
                 r_mean: 0.010,
@@ -192,6 +198,7 @@ impl Crumb {
                 warp: 0.5,
                 gloss: 0.10,
                 low: 0.12,
+                band: 0.0,
             },
             CrumbType::Collapsed => Look {
                 r_mean: 0.014 + 0.008 * open,
@@ -199,11 +206,12 @@ impl Crumb {
                 cover: 0.36,
                 fill: 0.2,
                 elong: 0.7,
-                merge: 0.2,
+                merge: 0.16,
                 wall: 1.3,
-                warp: 0.6,
+                warp: 0.55,
                 gloss: 0.05,
-                low: 0.16,
+                low: 0.3,
+                band: 0.36,
             },
             CrumbType::Dense => Look {
                 r_mean: 0.008,
@@ -216,6 +224,7 @@ impl Crumb {
                 warp: 0.35,
                 gloss: 0.02,
                 low: 0.05,
+                band: 0.0,
             },
         };
         let mut gummy = clamp01(at.gummy);
@@ -245,6 +254,14 @@ impl Crumb {
         let top = self.form.top(x);
         let bot = self.form.bottom(x);
         ((z - bot) / (top - bot).max(1e-3)).clamp(0.0, 1.0)
+    }
+
+    /// Top of the compacted base band at `x`, as a fraction of the face height.
+    fn band_at(&self, x: f32) -> f32 {
+        if self.look.band <= 0.0 {
+            return 0.0;
+        }
+        self.look.band + 0.05 * noise2(x * 2.6, 0.5, self.seed ^ 0x3b)
     }
 
     fn crust_dist(&self, x: f32, z: f32) -> f32 {
@@ -294,7 +311,7 @@ impl Crumb {
                 let n = 5 + rng.usize(0..3);
                 for _ in 0..n {
                     let x = (rng.f32() * 1.5 - 0.75) * f.half_len;
-                    let zn = 0.4 + 0.35 * rng.f32();
+                    let zn = 0.42 + 0.3 * rng.f32();
                     group += 1;
                     for b in self.torn(&mut rng, x, zn, group) {
                         bk.insert(out.len() as u32, &b);
@@ -317,6 +334,7 @@ impl Crumb {
                         ra: r * 1.25,
                         rb: r * 0.8,
                         group,
+                        rag: 0.0,
                     };
                     bk.insert(out.len() as u32, &b);
                     out.push(b);
@@ -341,6 +359,7 @@ impl Crumb {
                             ra: r * (0.8 + 0.5 * rng.f32()) * 1.2,
                             rb: r * (0.5 + 0.3 * rng.f32()),
                             group,
+                            rag: 0.0,
                         };
                         bk.insert(out.len() as u32, &b);
                         out.push(b);
@@ -385,13 +404,16 @@ impl Crumb {
                         size *= 0.75 + 0.35 * zn;
                     }
                     CrumbType::Collapsed => {
-                        if zn < 0.3 {
-                            accept *= 0.12;
-                            size *= 0.55;
-                            elong = 0.45;
+                        // the bubbles at the base collapsed into a dense,
+                        // compacted band; what is left there is squashed flat
+                        if zn < self.band_at(x) {
+                            accept *= 0.035;
+                            size *= 0.45;
+                            elong = 0.4;
                             horiz = true;
                         } else {
-                            size *= 1.0 + 0.4 * smoothstep(0.3, 0.6, zn);
+                            accept *= 0.8;
+                            size *= 0.85 + 0.3 * smoothstep(0.3, 0.6, zn);
                         }
                     }
                     CrumbType::Dense => {
@@ -429,6 +451,7 @@ impl Crumb {
                     ra: r * e.sqrt(),
                     rb: r / e.sqrt(),
                     group,
+                    rag: 0.0,
                 };
                 bk.insert(out.len() as u32, &b);
                 out.push(b);
@@ -450,8 +473,8 @@ impl Crumb {
     ) -> Vec<Bubble> {
         let f = &self.form;
         let len = len * f.half_len;
-        let steps = 8 + rng.usize(0..4);
-        let thick = (0.075 + 0.07 * rng.f32()) * f.height.max(0.5);
+        let steps = 13 + rng.usize(0..4);
+        let thick = (0.08 + 0.07 * rng.f32()) * f.height.max(0.5);
         let dir = if t % 2 == 0 { 1.0 } else { -1.0 };
         let mut v = Vec::new();
         for s in 0..steps {
@@ -467,29 +490,31 @@ impl Crumb {
                 continue;
             }
             let slope = (f.top(xx + 0.01) - f.top(xx - 0.01)) / 0.02;
-            let ang = slope.atan() + (rng.f32() - 0.5) * 0.6;
+            let ang = slope.atan() + (rng.f32() - 0.5) * 0.2;
             let (sa, ca) = ang.sin_cos();
-            let fat = (k * std::f32::consts::PI).sin().powf(0.4) * (0.75 + 0.5 * rng.f32());
+            let fat = (k * std::f32::consts::PI).sin().powf(0.45) * (0.85 + 0.3 * rng.f32());
             v.push(Bubble {
                 x: xx,
-                z: z + (rng.f32() - 0.5) * thick * 0.8,
+                z: z + (rng.f32() - 0.5) * thick * 0.35,
                 ca,
                 sa,
-                ra: len / steps as f32 * (1.2 + 0.8 * rng.f32()),
+                ra: len / steps as f32 * (1.6 + 0.6 * rng.f32()),
                 rb: (thick * fat).max(0.014),
                 group,
+                rag: 0.0,
             });
             // ragged lobes off the main channel
-            if rng.f32() < 0.15 {
-                let (sb, cb) = (ang + (rng.f32() - 0.5) * 2.0).sin_cos();
+            if rng.f32() < 0.08 {
+                let (sb, cb) = (ang + (rng.f32() - 0.5) * 1.2).sin_cos();
                 v.push(Bubble {
                     x: xx + (rng.f32() - 0.5) * thick,
                     z: z + (rng.f32() - 0.3) * thick * 1.4,
                     ca: cb,
                     sa: sb,
-                    ra: thick * (0.5 + 0.6 * rng.f32()),
-                    rb: thick * (0.3 + 0.3 * rng.f32()),
+                    ra: thick * (0.5 + 0.4 * rng.f32()),
+                    rb: thick * (0.38 + 0.25 * rng.f32()),
                     group,
+                    rag: 0.0,
                 });
             }
         }
@@ -517,32 +542,50 @@ impl Crumb {
                     ra: span / n as f32 * 1.4,
                     rb: (0.03 * fat * (0.8 + 0.5 * rng.f32())).max(0.01),
                     group,
+                    rag: 0.0,
                 }
             })
             .collect()
     }
 
-    /// A ragged, flattened hole where the structure ripped.
+    /// A ragged, flattened hole where the structure ripped: a wide body
+    /// with torn lobes and the odd sharp split up or down.
     fn torn(&self, rng: &mut fastrand::Rng, x: f32, zn: f32, group: u32) -> Vec<Bubble> {
         let f = &self.form;
         let top = f.top(x);
         let bot = f.bottom(x);
         let z = bot + zn * (top - bot);
-        let r = (0.07 + 0.06 * rng.f32()) * f.half_len;
-        (0..(5 + rng.usize(0..3)))
-            .map(|_| {
-                let (sa, ca) = ((rng.f32() - 0.5) * 0.8).sin_cos();
-                Bubble {
-                    x: x + (rng.f32() - 0.5) * r * 1.8,
-                    z: z + (rng.f32() - 0.5) * r * 0.55,
-                    ca,
-                    sa,
-                    ra: r * (0.5 + 0.6 * rng.f32()),
-                    rb: r * (0.3 + 0.22 * rng.f32()),
-                    group,
-                }
-            })
-            .collect()
+        let r = (0.08 + 0.07 * rng.f32()) * f.half_len;
+        let mut v = Vec::new();
+        for _ in 0..(6 + rng.usize(0..4)) {
+            let (sa, ca) = ((rng.f32() - 0.5) * 0.6).sin_cos();
+            v.push(Bubble {
+                x: x + (rng.f32() - 0.5) * r * 2.0,
+                z: z + (rng.f32() - 0.5) * r * 0.45,
+                ca,
+                sa,
+                ra: r * (0.45 + 0.55 * rng.f32()),
+                rb: r * (0.2 + 0.2 * rng.f32()),
+                group,
+                rag: 0.5,
+            });
+        }
+        // splits where the tear ran up or down through the crumb
+        for _ in 0..(1 + rng.usize(0..3)) {
+            let ang = std::f32::consts::FRAC_PI_2 + (rng.f32() - 0.5) * 1.4;
+            let (sa, ca) = ang.sin_cos();
+            v.push(Bubble {
+                x: x + (rng.f32() - 0.5) * r * 1.6,
+                z: z + (rng.f32() - 0.5) * r * 0.5,
+                ca,
+                sa,
+                ra: r * (0.35 + 0.3 * rng.f32()),
+                rb: r * (0.08 + 0.06 * rng.f32()),
+                group,
+                rag: 0.35,
+            });
+        }
+        v
     }
 
     fn build_grid(&mut self) {
@@ -588,6 +631,16 @@ impl Crumb {
             } else if s < s2 {
                 s2 = s;
                 i2 = i as usize;
+            }
+        }
+        if s1 < 2.0 {
+            let b1 = &self.bubbles[i1];
+            if b1.rag > 0.0 {
+                // a rip has a torn, jagged outline
+                let fq = 2.2 / b1.minor().max(1e-3);
+                let n = noise2(x * fq, z * fq, self.seed ^ 0x5b)
+                    + 0.6 * noise2(x * fq * 2.7, z * fq * 2.7, self.seed ^ 0x5d);
+                s1 *= 1.0 + b1.rag * n;
             }
         }
         // gummy patches close all but the cores of the holes
@@ -804,8 +857,17 @@ pub(crate) fn draw_face(layer: &mut Layer, cr: &Crumb, cam: &Cam, mirror: bool, 
                 if lk.low > 0.0 {
                     // compressed crumb near the base is denser and a touch darker
                     let zn = ((z - f.bottom(x)) / (top - f.bottom(x)).max(1e-3)).clamp(0.0, 1.0);
-                    let k = (1.0 - smoothstep(0.0, 0.45, zn)) * lk.low;
-                    wall_c = wall_c * Lin::new(1.0 - k, 1.0 - 1.1 * k, 1.0 - 1.3 * k);
+                    if lk.band > 0.0 {
+                        // a compacted band: greyer, waxy, with squashed streaks
+                        let b = cr.band_at(x);
+                        let inb = 1.0 - smoothstep(b - 0.035, b + 0.025, zn);
+                        let streak = 0.5 + 0.5 * noise2(x * 9.0, zn * 60.0, seed ^ 0x3d);
+                        let dense = crumb_lit * Lin::new(0.62, 0.55, 0.45) * (0.9 + 0.2 * streak);
+                        wall_c = wall_c.lerp(dense, inb * (0.6 + lk.low).min(1.0));
+                    } else {
+                        let k = (1.0 - smoothstep(0.0, 0.45, zn)) * lk.low;
+                        wall_c = wall_c * Lin::new(1.0 - k, 1.0 - 1.1 * k, 1.0 - 1.3 * k);
+                    }
                 }
                 let g = gum[idx];
                 if g > 0.0 {

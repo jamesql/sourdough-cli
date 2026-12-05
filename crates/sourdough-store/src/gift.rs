@@ -24,11 +24,13 @@ use crate::records::StarterFile;
 
 pub const PREFIX: &str = "SD1-";
 /// Version byte at the start of the record.
-const RECORD_VERSION: u8 = 1;
-/// Record kind: a starter gift. (Loaf codes will use another kind.)
-const KIND_STARTER: u8 = 1;
+pub(crate) const RECORD_VERSION: u8 = 1;
+/// Record kind: a starter gift.
+pub(crate) const KIND_STARTER: u8 = 1;
+/// Record kind: a loaf (`crate::loaf_code`).
+pub(crate) const KIND_LOAF: u8 = 2;
 /// Longest text field in a code, in characters.
-const TEXT_MAX: usize = 60;
+pub(crate) const TEXT_MAX: usize = 60;
 /// Inflated records larger than this are rejected (a guard against crafted codes).
 const RECORD_MAX: usize = 1024;
 
@@ -93,6 +95,10 @@ pub enum GiftError {
     Version(u8),
     /// Well-formed but with impossible contents.
     Malformed(&'static str),
+    /// A loaf code where a gift code was expected.
+    LoafCode,
+    /// A gift code where a loaf code was expected.
+    GiftCode,
 }
 
 impl fmt::Display for GiftError {
@@ -105,6 +111,12 @@ impl fmt::Display for GiftError {
             }
             GiftError::Version(v) => write!(f, "it was made by a newer version (record {v})"),
             GiftError::Malformed(why) => write!(f, "its contents are invalid ({why})"),
+            GiftError::LoafCode => {
+                f.write_str("that is a loaf code (starter loaf <code> shows the loaf)")
+            }
+            GiftError::GiftCode => {
+                f.write_str("that is a gift code (starter adopt <code> adopts a daughter starter)")
+            }
         }
     }
 }
@@ -149,18 +161,21 @@ pub fn encode(gift: &Gift) -> String {
     rec.extend_from_slice(&gift.maturity.to_le_bytes());
     put_flour(&mut rec, gift.flour);
     put_str(&mut rec, gift.keeper.as_deref().unwrap_or(""));
+    pack(&rec)
+}
 
+/// Deflates a record, appends the CRC and writes it as an `SD1-` code.
+pub(crate) fn pack(rec: &[u8]) -> String {
     let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(&rec).expect("writing to a Vec cannot fail");
+    enc.write_all(rec).expect("writing to a Vec cannot fail");
     let mut packed = enc.finish().expect("writing to a Vec cannot fail");
     let crc = crc32fast::hash(&packed);
     packed.extend_from_slice(&crc.to_le_bytes());
     format!("{PREFIX}{}", base32_encode(&packed))
 }
 
-/// Decodes an `SD1-` code. Case, spaces and hyphens are ignored, and the
-/// look-alike letters O, I and L are read as 0, 1 and 1.
-pub fn decode(code: &str) -> Result<Gift, GiftError> {
+/// The record inside an `SD1-` code, checked and inflated (at most `max` bytes).
+pub(crate) fn unpack(code: &str, max: usize) -> Result<Vec<u8>, GiftError> {
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let body = match code.get(..PREFIX.len()) {
         Some(p) if p.eq_ignore_ascii_case(PREFIX) => &code[PREFIX.len()..],
@@ -176,18 +191,28 @@ pub fn decode(code: &str) -> Result<Gift, GiftError> {
     }
     let mut rec = Vec::new();
     DeflateDecoder::new(packed)
-        .take(RECORD_MAX as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut rec)
         .map_err(|_| GiftError::Inflate)?;
-    if rec.len() > RECORD_MAX {
+    if rec.len() > max {
         return Err(GiftError::Inflate);
     }
+    Ok(rec)
+}
+
+/// Decodes an `SD1-` code. Case, spaces and hyphens are ignored, and the
+/// look-alike letters O, I and L are read as 0, 1 and 1.
+pub fn decode(code: &str) -> Result<Gift, GiftError> {
+    let rec = unpack(code, RECORD_MAX)?;
     let mut r = Reader(&rec);
     let version = r.u8()?;
     if version != RECORD_VERSION {
         return Err(GiftError::Version(version));
     }
     let kind = r.u8()?;
+    if kind == KIND_LOAF {
+        return Err(GiftError::LoafCode);
+    }
     if kind != KIND_STARTER {
         return Err(GiftError::Version(kind));
     }
@@ -278,13 +303,13 @@ pub fn decode(code: &str) -> Result<Gift, GiftError> {
     })
 }
 
-fn put_flour(rec: &mut Vec<u8>, f: FlourMix) {
+pub(crate) fn put_flour(rec: &mut Vec<u8>, f: FlourMix) {
     for v in [f.white, f.wholemeal, f.rye] {
         rec.extend_from_slice(&v.to_le_bytes());
     }
 }
 
-fn put_str(rec: &mut Vec<u8>, s: &str) {
+pub(crate) fn put_str(rec: &mut Vec<u8>, s: &str) {
     let s = truncate(s);
     let bytes = s.as_bytes();
     // TEXT_MAX characters of at most 4 bytes each always fits in a u8 length.
@@ -292,10 +317,10 @@ fn put_str(rec: &mut Vec<u8>, s: &str) {
     rec.extend_from_slice(bytes);
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], GiftError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&[u8], GiftError> {
         if self.0.len() < n {
             return Err(GiftError::Malformed("too short"));
         }
@@ -303,25 +328,25 @@ impl Reader<'_> {
         self.0 = b;
         Ok(a)
     }
-    fn u8(&mut self) -> Result<u8, GiftError> {
+    pub(crate) fn u8(&mut self) -> Result<u8, GiftError> {
         Ok(self.take(1)?[0])
     }
-    fn u32(&mut self) -> Result<u32, GiftError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, GiftError> {
         Ok(u32::from_le_bytes(
             self.take(4)?.try_into().expect("4 bytes"),
         ))
     }
-    fn u64(&mut self) -> Result<u64, GiftError> {
+    pub(crate) fn u64(&mut self) -> Result<u64, GiftError> {
         Ok(u64::from_le_bytes(
             self.take(8)?.try_into().expect("8 bytes"),
         ))
     }
-    fn f64(&mut self) -> Result<f64, GiftError> {
+    pub(crate) fn f64(&mut self) -> Result<f64, GiftError> {
         Ok(f64::from_le_bytes(
             self.take(8)?.try_into().expect("8 bytes"),
         ))
     }
-    fn flour(&mut self) -> Result<FlourMix, GiftError> {
+    pub(crate) fn flour(&mut self) -> Result<FlourMix, GiftError> {
         let (w, m, r) = (self.f64()?, self.f64()?, self.f64()?);
         let ok = [w, m, r].iter().all(|v| v.is_finite() && *v >= 0.0)
             && ((w + m + r) - 1.0).abs() < 1e-6;
@@ -334,7 +359,7 @@ impl Reader<'_> {
             rye: r,
         })
     }
-    fn str(&mut self) -> Result<String, GiftError> {
+    pub(crate) fn str(&mut self) -> Result<String, GiftError> {
         let n = self.u8()? as usize;
         let s = std::str::from_utf8(self.take(n)?).map_err(|_| GiftError::Malformed("text"))?;
         if s.chars().any(char::is_control) {

@@ -2,8 +2,11 @@
 //!
 //!   cargo run -p sourdough --example frame -- --scenario peak --size 100x30 --out peak.png
 //!
-//! Options: --scenario fresh|day3|peak|hungry|hooch|fridge|dead|empty
-//!          --keys "?"   keys to press first (F feed options, f feed, tab shelf, j journal, m memorial, ? help)
+//! Options: --scenario fresh|day3|peak|hungry|hooch|fridge|dead|empty|ready|baked
+//!                     or a bake stopped partway: levain|autolyse|bulk|bench|proof|retard|oven|lid-off|cooling
+//!          --keys "?"   keys to press first (F feed options, f feed, tab shelf, j journal, m memorial, ? help,
+//!                       b the bake screen, 1-9 or | a bake step, l the breadbox)
+//!          e.g. the slice reveal: --scenario cooling --keys "b|" --after 4
 //!          --after 1.0  seconds to let pass after the keys
 //!          --tier truecolor|256|16|mono  --scale 12
 

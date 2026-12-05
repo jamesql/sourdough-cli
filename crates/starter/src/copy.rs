@@ -453,7 +453,7 @@ pub fn ready_to_bake(ready: bool) -> &'static str {
 
 pub fn bake_not_yet(ready: bool) -> &'static str {
     if ready {
-        "Ready to bake! The oven is still being built; baking arrives in a later version."
+        "Ready to bake: press b again to take the levain and begin."
     } else {
         "Not ready to bake yet: it needs to double within about 8 hours of a feed, twice running."
     }
@@ -469,6 +469,8 @@ pub fn noop_reason(code: &str) -> &'static str {
         "journal_daily_limit" => "that is today's journal entries used up; more tomorrow",
         "starter_limit" => "already keeping a starter; look after that one",
         "already_there" => "it is already there",
+        "bake_in_progress" => "there is already a bake in progress",
+        "already_done" => "that step is already done",
         _ => "nothing to do",
     }
 }
@@ -829,6 +831,7 @@ pub const KEY_HINTS: &[(&str, &str)] = &[
     ("r", "fridge"),
     ("x", "dry"),
     ("b", "bake"),
+    ("l", "loaves"),
     ("n", "rename"),
     ("space", "poke"),
     ("j", "journal"),
@@ -842,6 +845,7 @@ pub const KEY_HINTS_SHORT: &[(&str, &str)] = &[
     ("f", "feed"),
     ("s", "stir"),
     ("r", "fridge"),
+    ("b", "bake"),
     ("tab", "shelf"),
     ("?", "help"),
     ("q", "quit"),
@@ -863,7 +867,9 @@ pub const HELP: &[(&str, &str)] = &[
     ("h", "pour off the hooch"),
     ("r", "move to the fridge, or back to the counter"),
     ("x", "dry a flake backup (press twice)"),
-    ("b", "bake (says why not, for now)"),
+    ("b", "bake, or open the bake in progress"),
+    ("l", "the breadbox: every loaf"),
+    ("t", "time-lapse: watch a sandbox week in a minute"),
     ("n", "rename"),
     ("space", "poke the jar"),
     ("j", "journal"),
@@ -877,6 +883,9 @@ pub const HELP_FOOTER: &str = "Real time: a day here is a day out there. Any key
 pub const PORTHOLE_HINT: &str = "make the window bigger to see more";
 
 pub const CONFIRM_DRY: &str = "Spread some out to dry as a backup? Press x again.";
+pub const CONFIRM_BAKE: &str = "Bake? This takes 25 g for a levain and runs in real time: a day or so to a loaf. Press b again.";
+pub const CONFIRM_ABANDON: &str =
+    "Give up this dough? The starter is fine either way. Press x again.";
 
 pub const FEED_TITLE: &str = "Feed";
 pub const FEED_RATIO: &str = "Ratio";
@@ -1003,3 +1012,435 @@ pub fn actor_label(actor: &sourdough_store::Actor, viewer: &sourdough_store::Act
 pub const LABEL_IN_JAR: &str = "Jar";
 pub const LABEL_FEEDS: &str = "Feeds";
 pub const LABEL_BORN: &str = "Born";
+
+// ----------------------------------------------------------------- bake
+
+pub const BAKE_HELP: &str = "\
+A bake runs in real time over a day or two, as a real loaf does: build the
+levain, mix, add the levain, fold through bulk, shape, proof (on the counter
+for a few hours or in the fridge overnight with --retard), score, oven, lid
+off, out, cool, slice. `starter bake status` says which step is due and when.
+
+  starter bake start            take levain from a ready starter and begin
+  starter bake mix              mix the flour and water (autolyse)
+  starter bake levain           add the levain and salt; bulk starts
+  starter bake fold             a set of stretch and folds (every 30 minutes, about 4)
+  starter bake shape            shape it (--shape boule|batard)
+  starter bake proof [--retard] into the banneton, counter or fridge
+  starter bake score            score it (--pattern single|cross|wheat|spiral|square)
+  starter bake oven | lid | out the Dutch oven, lid off, onto the rack
+  starter bake slice            slice it: the verdict
+  starter bake --recipe         the recipe in grams, to bake a real loaf alongside";
+
+pub fn bake_stage_label(s: sourdough_sim::BakeStage) -> &'static str {
+    use sourdough_sim::BakeStage as S;
+    match s {
+        S::Levain => "levain building",
+        S::Autolyse => "autolyse",
+        S::Bulk => "bulk fermentation",
+        S::BenchRest => "bench rest",
+        S::Proof => "final proof",
+        S::Retard => "cold retard",
+        S::OvenLidOn => "in the oven, lid on",
+        S::OvenLidOff => "in the oven, lid off",
+        S::Cooling => "cooling on the rack",
+        S::Sliced => "sliced",
+        S::Lost => "abandoned",
+    }
+}
+
+/// What a step is, as an instruction.
+pub fn step_phrase(s: crate::bakeinfo::Step) -> &'static str {
+    use crate::bakeinfo::Step;
+    match s {
+        Step::Mix => "mix the flour and water",
+        Step::Levain => "add the levain and salt",
+        Step::Fold => "stretch and fold",
+        Step::Shape => "shape it",
+        Step::Proof => "into the banneton",
+        Step::Retard => "into the fridge",
+        Step::Score => "score it",
+        Step::Oven => "into the oven",
+        Step::Lid => "take the lid off",
+        Step::Out => "take it out",
+        Step::Slice => "slice it",
+    }
+}
+
+pub fn dough_title(name: &str) -> String {
+    format!("{name}'s dough")
+}
+
+/// `Next: shape it (starter bake shape), now; past its best today 15:50.`
+pub fn next_line(step: &str, cmd: &str, when: Option<&str>, past: Option<&str>) -> String {
+    let mut s = match when {
+        Some(w) => format!("Next: {step} ({cmd}), {w}"),
+        None => format!("Next: {step} ({cmd}), now"),
+    };
+    if let Some(p) = past {
+        s.push_str(&format!("; past its best {p}"));
+    }
+    s.push('.');
+    s
+}
+
+pub fn due_now() -> &'static str {
+    "now"
+}
+
+pub fn no_bake(name: &str) -> String {
+    format!("No bake in progress with {name}.")
+}
+
+pub fn no_bake_problem(name: &str) -> Problem {
+    Problem {
+        kind: "no_bake",
+        message: no_bake(name),
+        hint: Some("starter bake start begins one when the starter is ready".into()),
+    }
+}
+
+pub fn bake_ready_line(ready: bool) -> &'static str {
+    if ready {
+        "The starter is ready to bake: starter bake start begins."
+    } else {
+        "Not ready to bake yet: it needs to double within about 8 hours of a feed, twice running."
+    }
+}
+
+pub fn not_ready_problem(name: &str) -> Problem {
+    Problem {
+        kind: "not_ready",
+        message: format!(
+            "{name} is not ready to bake yet: it needs to double within about 8 hours of a feed, twice running."
+        ),
+        hint: Some("keep feeding it; starter status says when it is ready".into()),
+    }
+}
+
+pub fn bake_started(name: &str, grams: f64, build: bool) -> String {
+    if build {
+        format!(
+            "Took {} of {name} and fed it into a levain jar. The bake has begun; it runs in real time.",
+            grams_short(grams)
+        )
+    } else {
+        format!(
+            "Took {} of {name} as the levain. The bake has begun; it runs in real time.",
+            grams_short(grams)
+        )
+    }
+}
+
+fn grams_short(g: f64) -> String {
+    format!("{} g", crate::recipe::short(g))
+}
+
+pub fn bake_in_progress(name: &str) -> String {
+    format!("There is already a bake in progress with {name}.")
+}
+
+pub fn step_done(s: crate::bakeinfo::Step, folds: u8) -> String {
+    use crate::bakeinfo::Step;
+    match s {
+        Step::Mix => "Flour and water mixed into a shaggy dough, left to autolyse.".into(),
+        Step::Levain => "Levain and salt pinched in. Bulk fermentation has started.".into(),
+        Step::Fold => format!("Stretched and folded (set {folds})."),
+        Step::Shape => "Pre-shaped and shaped; resting on the bench.".into(),
+        Step::Proof => "Into the floured banneton.".into(),
+        Step::Retard => "Into the fridge for a cold retard.".into(),
+        Step::Score => "Scored. One swift cut.".into(),
+        Step::Oven => "Into the Dutch oven, lid on. 250 degrees of steam.".into(),
+        Step::Lid => "Lid off. The crust starts to colour.".into(),
+        Step::Out => "Out of the oven and onto the rack. It crackles as it cools.".into(),
+        Step::Slice => "Sliced.".into(),
+    }
+}
+
+pub fn bulk_ended(rise: f64, target: f64) -> String {
+    format!(
+        "Bulk ended at {:.0} % rise (about {:.0} % was the mark).",
+        ((rise - 1.0) * 100.0).max(0.0),
+        target * 100.0
+    )
+}
+
+pub fn proof_back_on_counter() -> &'static str {
+    "Out of the fridge and onto the counter to warm up."
+}
+
+pub fn bake_abandoned(name: &str) -> String {
+    format!("The dough is given up. {name} is fine; there is always another loaf.")
+}
+
+pub fn abandon_needs_yes() -> Problem {
+    Problem {
+        kind: "needs_yes",
+        message: "Giving up the dough cannot be undone.".into(),
+        hint: Some("add --yes to give it up".into()),
+    }
+}
+
+pub fn wrong_stage(stage: &str, next: Option<(&str, &str)>) -> Problem {
+    Problem {
+        kind: "wrong_stage",
+        message: format!("Not now: the dough is at {stage}."),
+        hint: next.map(|(phrase, cmd)| format!("next is {phrase} ({cmd})")),
+    }
+}
+
+pub fn not_shaped() -> Problem {
+    Problem {
+        kind: "not_shaped",
+        message: "Shape the dough first.".into(),
+        hint: Some("starter bake shape".into()),
+    }
+}
+
+pub fn already_done_line(stage: &str) -> String {
+    format!("Already done; the dough is at {stage}.")
+}
+
+pub fn poke_line(p: sourdough_sim::Poke) -> &'static str {
+    match p {
+        sourdough_sim::Poke::SpringsBack => "springs straight back: not yet",
+        sourdough_sim::Poke::SlowSpring => "springs back slowly: ready to bake",
+        sourdough_sim::Poke::StaysDented => "stays dented: overproofed",
+    }
+}
+
+pub fn bad_hydration(v: f64) -> String {
+    format!("a dough at {v}% hydration will not hold together; try 60 to 90")
+}
+
+// ----------------------------------------------------------------- verdict
+
+pub fn verdict_title(name: &str, number: u32) -> String {
+    format!("Loaf #{number} from {name}")
+}
+
+pub fn crumb_word(c: sourdough_sim::CrumbType) -> &'static str {
+    use sourdough_sim::CrumbType as C;
+    match c {
+        C::OpenEven => "open and even",
+        C::Tight => "tight and even",
+        C::FoolsCrumb => "dense, with tunnels up top",
+        C::Collapsed => "collapsed, with torn holes",
+        C::Dense => "dense as a brick",
+    }
+}
+
+pub fn crust_word(c: f32) -> &'static str {
+    match c {
+        c if c < 0.15 => "pale and matt",
+        c if c < 0.35 => "pale gold",
+        c if c < 0.5 => "golden",
+        c if c < 0.68 => "deep golden",
+        c if c < 0.85 => "mahogany",
+        c if c < 0.95 => "very dark",
+        _ => "burnt",
+    }
+}
+
+pub fn proof_word(p: f32) -> &'static str {
+    match p {
+        p if p < -0.45 => "badly underproofed",
+        p if p < -0.15 => "underproofed",
+        p if p <= 0.15 => "just right",
+        p if p <= 0.45 => "overproofed",
+        _ => "badly overproofed",
+    }
+}
+
+pub const LABEL_SPRING: &str = "Oven spring";
+pub const LABEL_EAR: &str = "Ear";
+pub const LABEL_CRUMB: &str = "Crumb";
+pub const LABEL_CRUST: &str = "Crust";
+pub const LABEL_BLISTERS: &str = "Blisters";
+pub const LABEL_PROOF: &str = "Proof";
+pub const LABEL_SOUR: &str = "Sourness";
+pub const LABEL_DEPTH: &str = "Depth";
+pub const LABEL_WHY: &str = "Why";
+pub const LABEL_TASTING: &str = "Tasting note";
+pub const LABEL_CODE: &str = "Code";
+pub const LABEL_BAKED: &str = "Baked";
+
+pub fn baked_line(date: &str, age_days: u32, keeper: &str) -> String {
+    format!(
+        "baked {date} \u{b7} starter age {age_days} days \u{b7} kept by {}",
+        keeper_word(keeper)
+    )
+}
+
+/// `human+agent:codex` as `human and agent:codex`.
+pub fn keeper_word(k: &str) -> String {
+    k.split('+').collect::<Vec<_>>().join(" and ")
+}
+
+pub fn loaf_from_code_note() -> &'static str {
+    "From a loaf code: the reasons behind the verdict stay in the baker's breadbox."
+}
+
+// ----------------------------------------------------------------- breadbox
+
+pub const BREADBOX_TITLE: &str = "The breadbox";
+pub const BREADBOX_EMPTY: &str = "The breadbox is empty. Bake when your starter is ready: b in the kitchen, or starter bake start.";
+pub const BREADBOX_HELP: &str =
+    "left/right choose  enter replay the slice  c card  v crumb/loaf  esc back";
+
+pub fn breadbox_row(number: u32, name: &str, date: &str, crumb: &str, note: &str) -> String {
+    format!("#{number:<3} {name}  {date}  {crumb}  \u{201c}{note}\u{201d}")
+}
+
+pub fn card_written(path: &str, format: &str) -> String {
+    format!("Wrote the {format} card to {path}.")
+}
+
+pub fn card_copied() -> &'static str {
+    "Card copied to the clipboard (if your terminal allows it)."
+}
+
+pub fn card_needs_file(format: &str) -> Problem {
+    Problem {
+        kind: "needs_file",
+        message: format!("A {format} card is a picture; it needs a file."),
+        hint: Some(format!("add -o loaf.{format}")),
+    }
+}
+
+pub fn card_copy_text_only() -> Problem {
+    Problem {
+        kind: "usage",
+        message: "Only ansi and txt cards go on the clipboard.".into(),
+        hint: None,
+    }
+}
+
+pub fn card_unavailable(why: &str) -> Problem {
+    Problem {
+        kind: "card_unavailable",
+        message: format!("Cards cannot be made in this build: {why}"),
+        hint: None,
+    }
+}
+
+// ----------------------------------------------------------------- kitchen with dough
+
+pub const LABEL_DOUGH: &str = "Dough";
+pub const LABEL_NEXT: &str = "Next";
+pub const LABEL_LOAVES: &str = "Loaves";
+pub const LABEL_LAST_ENTRY: &str = "Last entry";
+
+pub fn bake_key_note(stage: &str, step: &str, when: &str) -> String {
+    format!("Dough: {stage}. Next: {step}, {when}. Press b.")
+}
+
+pub fn bake_started_note(name: &str) -> String {
+    format!("The levain is building beside {name}. Real time from here: a day or so to a loaf.")
+}
+
+pub const BAKE_TITLE: &str = "The bake";
+pub const BAKE_SCREEN_HELP: &str = "enter do the next step  r recipe  p poke  esc kitchen";
+pub const RECIPE_TITLE: &str = "Recipe";
+pub const POKE_TITLE: &str = "Poke test";
+pub const VERDICT_TITLE: &str = "The verdict";
+pub const VERDICT_HELP: &str = "enter replay  c card  l breadbox  esc kitchen";
+pub const SLICE_WAIT: &str = "The knife goes in...";
+
+pub fn step_key_hint(key: char, phrase: &str) -> String {
+    format!("{key} {phrase}")
+}
+
+pub fn shelf_loaves(n: usize) -> String {
+    match n {
+        0 => "no loaves yet".to_string(),
+        1 => "1 loaf".to_string(),
+        n => format!("{n} loaves"),
+    }
+}
+
+// ----------------------------------------------------------------- time-lapse
+
+pub fn timelapse_banner(day: i64, speed: &str) -> String {
+    format!(" TIME-LAPSE \u{b7} day {day} \u{b7} {speed} ")
+}
+
+pub const TIMELAPSE_NOTICE: &str = "a sandbox: your own starters are untouched";
+
+pub const TIMELAPSE_DONE: &str = "End of the time-lapse. Back to real time.";
+
+pub fn bad_speed(s: &str) -> String {
+    format!("\"{s}\" is not a speed; try 1d=20s or 1h=2s")
+}
+
+// ----------------------------------------------------------------- agents
+
+pub fn handoff_note(from: &str, date: &str, text: &str) -> String {
+    format!("Hand-off note from {from} ({date}): \u{201c}{text}\u{201d}")
+}
+
+pub fn bake_hint(name: &str, step: &str, cmd: &str) -> String {
+    let name: String = name.chars().take(32).collect();
+    format!(
+        "Your dough from sourdough starter {name} is due: {step}. \"{cmd}\" does it. The user's task comes first."
+    )
+}
+
+pub const TIMELAPSE_NEEDS_TTY: &str = "the time-lapse plays in the kitchen, so it needs a terminal";
+pub const TL_DAY0: &str = "Day 0: flour and water, a jar and a rubber band.";
+pub const TL_FALSE_RISE: &str =
+    "Days 1 and 2: a rush of bubbles. Bacteria, not yeast: the false rise.";
+pub const TL_QUIET: &str = "Days 3 to 5: the quiet. It looks dead. It is not. Keep feeding.";
+pub const TL_RISE: &str = "The yeast takes hold: a real rise after every feed.";
+pub const TL_READY: &str = "Ready: doubling within eight hours of a feed, twice running.";
+pub const TL_NEGLECT: &str = "Nobody home. Hungry, then hooch.";
+pub const TL_DECLINE: &str = "Sour and sluggish. It can still be saved.";
+pub const TL_DEAD: &str = "Two weeks without flour is too long.";
+pub const TL_SLICE: &str = "The slice.";
+
+pub fn tl_bake(stage: &str) -> String {
+    format!("The bake: {stage}.")
+}
+
+/// Oven spring in words (the verdict's causes call 0.6 and up tall).
+pub fn spring_word(v: f32) -> &'static str {
+    match v {
+        v if v < 0.3 => "flat",
+        v if v < 0.45 => "low",
+        v if v < 0.6 => "modest",
+        v if v < 0.75 => "tall",
+        v if v < 0.9 => "very tall",
+        _ => "towering",
+    }
+}
+
+/// The ear in words (the causes call 0.45 and up proud, under 0.25 missing).
+pub fn ear_word(v: f32) -> &'static str {
+    match v {
+        v if v < 0.25 => "barely there",
+        v if v < 0.45 => "small",
+        v if v < 0.65 => "proud",
+        v if v < 0.85 => "bold",
+        _ => "dramatic",
+    }
+}
+
+/// Sourness, in the tasting note's own words.
+pub fn sour_word(v: f32) -> &'static str {
+    match v {
+        v if v < 0.3 => "mild",
+        v if v < 0.5 => "gently tangy",
+        v if v < 0.72 => "tangy",
+        _ => "sharply sour",
+    }
+}
+
+/// Depth of flavour (it comes with weeks of feeding).
+pub fn depth_word(v: f32) -> &'static str {
+    match v {
+        v if v < 0.3 => "simple",
+        v if v < 0.5 => "some",
+        v if v < 0.7 => "rounded",
+        _ => "deep",
+    }
+}
