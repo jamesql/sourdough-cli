@@ -1,0 +1,26 @@
+---
+source: crates/starter/tests/tui.rs
+expression: "text(&buf, Rect::new(40, 8, 60, 22))"
+---
+                                                      │ Fed
+                                                      │ Peak
+╭ Keys ────────────────────────────────────────────────────╮
+│ f      feed with the last recipe                         │
+│ F      feed options: ratio, flour, hydration             │
+│ s      stir (knocks it back a little)                    │
+│ d      discard down to the recipe's keep (press twice)   │
+│ h      pour off the hooch                                │
+│ r      move to the fridge, or back to the counter        │
+│ x      dry a flake backup (press twice)                  │
+│ b      bake (says why not, for now)                      │
+│ n      rename                                            │
+│ space  poke the jar                                      │
+│ j      journal                                           │
+│ tab    the shelf: switch or mix a new starter            │
+│ m      memorial                                          │
+│ ?      this help                                         │
+│ q esc  save and quit                                     │
+│                                                          │
+│ Real time: a day here is a day out there. Any key closes │
+│ this.                                                    │
+╰──────────────────────────────────────────────────────────╯

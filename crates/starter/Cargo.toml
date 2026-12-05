@@ -7,12 +7,35 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "sourdough"
+path = "src/lib.rs"
+
+[[bin]]
+name = "starter"
+path = "src/main.rs"
+
 [dependencies]
 sourdough-sim = { path = "../sourdough-sim" }
 sourdough-store = { path = "../sourdough-store" }
 sourdough-render = { path = "../sourdough-render" }
 sourdough-export = { path = "../sourdough-export" }
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+jiff = { version = "0.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 
-[[bin]]
-name = "starter"
-path = "src/main.rs"
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+tempfile = "3"
+insta = "1.43"
+png = "0.18"

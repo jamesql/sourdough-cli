@@ -18,16 +18,19 @@
 //! JarView::new().render(&scene, &SceneEnv::default(), &Caps::default(), area, &mut buf);
 //! ```
 
+pub mod bake;
 pub mod canvas;
 pub mod caps;
 pub mod color;
 pub mod jar;
+pub mod loaf_presets;
 pub mod noise;
 pub mod post;
 pub mod presets;
 pub mod quantize;
 pub mod view;
 
+pub use bake::{BakeShot, BakeView, ExteriorAngle};
 pub use canvas::PixelCanvas;
 pub use caps::{Background, Caps, ColorTier, GlyphTier, Motion};
 pub use color::{Gradient, Lab, Lin};

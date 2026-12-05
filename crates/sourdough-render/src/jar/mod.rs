@@ -9,7 +9,7 @@
 //! - `th`: angle around the cylinder seen from the front, `s = sin(th)`.
 
 mod geom;
-mod kitchen;
+pub(crate) mod kitchen;
 mod paint;
 
 use sourdough_sim::{Observation, Phase, Storage};

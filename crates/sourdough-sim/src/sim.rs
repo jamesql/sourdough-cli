@@ -117,7 +117,43 @@ pub struct LevainSnapshot {
     pub high_water: f64,
     pub maturity: f64,
     pub flour: FlourMix,
+    /// The starter's age in days when the portion was taken.
+    #[serde(default)]
+    pub age_days: f64,
+    /// Lineage generation of the starter (0 for one mixed from flour and water).
+    #[serde(default)]
+    pub generation: u32,
+    /// The starter's genome seed; the bake derives its own seed from it.
+    #[serde(default)]
+    pub seed: u64,
+    /// How the starter had been kept, from its care history (04-bake §1).
+    #[serde(default)]
+    pub care: CareSummary,
+    /// The portion itself as a living culture: the genome and full state, with
+    /// `mass_g` equal to `grams`. The bake keeps simulating it (the levain jar)
+    /// with the starter model. `None` in snapshots saved before the bake existed;
+    /// those bake from the summary numbers above.
+    #[serde(default)]
+    pub culture: Option<Box<Starter>>,
 }
+
+/// How a starter had been looked after, read from its care history (04-bake §1).
+/// It explains the loaf; the loaf itself follows from the culture's state.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct CareSummary {
+    /// Feeds in the last 14 days.
+    pub feeds_14d: u32,
+    /// Share of those feeds given within 3 h either side of the previous peak, 0–1.
+    pub near_peak_share: f64,
+    /// Longest stretch on the counter without a feed in the last 14 days, hours
+    /// (including the stretch up to the moment the levain was taken).
+    pub longest_gap_h: f64,
+    /// Days of the last 14 spent in the fridge, by feed records.
+    pub fridge_days: f64,
+}
+
+/// Window either side of a peak that counts as feeding "near the peak".
+pub const NEAR_PEAK_H: f64 = 3.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -319,14 +355,13 @@ pub fn apply(s: &Starter, at: Timestamp, action: Action, env: &Env) -> (Starter,
         }
         Action::Sync { observed } => sync(&mut out.state, observed),
         Action::TakeLevain { grams } => {
-            let st = &mut out.state;
-            if !(grams.is_finite() && grams > 0.0 && grams <= st.mass_g) {
+            if !(grams.is_finite() && grams > 0.0 && grams <= out.state.mass_g) {
                 Outcome::Refused {
                     reason: Refusal::NotEnoughStarter,
                 }
             } else {
-                let snapshot = levain_snapshot(st, at, grams);
-                st.mass_g -= grams;
+                let snapshot = levain_snapshot(&out, at, grams);
+                out.state.mass_g -= grams;
                 Outcome::LevainTaken { snapshot }
             }
         }
@@ -519,7 +554,53 @@ fn sync(st: &mut State, observed: Observed) -> Outcome {
     }
 }
 
-fn levain_snapshot(st: &State, at: Timestamp, grams: f64) -> LevainSnapshot {
+fn care_summary(st: &State, at: Timestamp) -> CareSummary {
+    let from = at.as_second() - 14 * 86_400;
+    let recent: Vec<&CareRecord> = st
+        .care_history
+        .iter()
+        .filter(|r| r.at.as_second() >= from)
+        .collect();
+    let near = recent
+        .iter()
+        .filter(|r| r.hours_after_peak.is_some_and(|h| h.abs() <= NEAR_PEAK_H))
+        .count();
+    let mut longest = 0.0f64;
+    let mut prev = from.max(st.born_at.as_second());
+    let mut prev_counter = true;
+    let mut fridge_s = 0i64;
+    for r in &recent {
+        let gap = r.at.as_second() - prev;
+        if prev_counter {
+            longest = longest.max(gap as f64 / 3600.0);
+        } else {
+            fridge_s += gap;
+        }
+        prev = r.at.as_second();
+        prev_counter = r.storage == Storage::Counter;
+    }
+    let tail = at.as_second() - prev;
+    if st.storage == Storage::Counter && prev_counter {
+        longest = longest.max(tail as f64 / 3600.0);
+    } else if !prev_counter {
+        fridge_s += tail;
+    }
+    CareSummary {
+        feeds_14d: recent.len() as u32,
+        near_peak_share: if recent.is_empty() {
+            0.0
+        } else {
+            near as f64 / recent.len() as f64
+        },
+        longest_gap_h: longest,
+        fridge_days: fridge_s.max(0) as f64 / 86_400.0,
+    }
+}
+
+fn levain_snapshot(s: &Starter, at: Timestamp, grams: f64) -> LevainSnapshot {
+    let st = &s.state;
+    let mut culture = s.clone();
+    culture.state.mass_g = grams;
     let past = st
         .peaked_at
         .filter(|p| *p >= st.cycle.started_at)
@@ -541,6 +622,11 @@ fn levain_snapshot(st: &State, at: Timestamp, grams: f64) -> LevainSnapshot {
         high_water: st.high_water,
         maturity: st.maturity,
         flour: st.flour,
+        age_days: s.age_days(at),
+        generation: s.genome.lineage.generation,
+        seed: s.genome.seed,
+        care: care_summary(st, at),
+        culture: Some(Box::new(culture)),
     }
 }
 

@@ -1,0 +1,45 @@
+---
+source: crates/starter/tests/tui.rs
+expression: s
+---
+╭ Clint Yeastwood ───────────────────────────╮
+│ day 12 · in the fridge                     │
+│                                            │
+│ Phase     chilled (chilly)                 │
+│ Looks     Risen to about 1.8x with a full  │
+│           dome that is just starting to    │
+│           flatten; an occasional bubble.   │
+│ Smells    beery, fruity, green apple       │
+│ Fed       3 days ago                       │
+│ Peak      today 13:00                      │
+│ Danger    hooch by Sun 27 Dec, 18:00       │
+│ Bake      not yet                          │
+│ Streak    9 days                           │
+│ Kitchen   21 °C                            │
+│ Recipe    1:1:1 wholewheat, 50/50/50 g     │
+│ Jar       150 g                            │
+│ Feeds     9                                │
+│ Born      1 Dec 2026, wholewheat           │
+│                                            │
+│ “On holiday in the fridge. Send flour.”    │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+│                                            │
+╰────────────────────────────────────────────╯
+
+Journal
+Clint Yeastwood's journal is empty so far.

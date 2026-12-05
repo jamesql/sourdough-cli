@@ -1,0 +1,34 @@
+---
+source: crates/starter/tests/tui.rs
+expression: s
+---
+╭ Clint Yeastwood ─────────────────╮
+│ day 9 · on the counter           │
+│                                  │
+│ Phase     peak (proud)           │
+│ Looks     Risen to about 2.2x    │
+│           with a full dome that  │
+│           is just starting to    │
+│           flatten; plenty of     │
+│           bubbles.               │
+│ Smells    beery, fruity, green   │
+│           apple                  │
+│ Fed       8 h 10 m ago           │
+│ Peak      now                    │
+│ Danger    hooch by Fri 11 Dec,   │
+│           16:10                  │
+│ Bake      not yet                │
+│ Streak    9 days                 │
+│ Kitchen   21 °C                  │
+│ Recipe    1:1:1 wholewheat,      │
+│           50/50/50 g             │
+│                                  │
+│ “Peak form. We would like to     │
+│ thank the flour.”                │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+╰──────────────────────────────────╯
+ f feed  F options  s stir  d discard  h hooch  r fridge  x dry  b bake  n rename  space poke
+ j journal  tab shelf  m memorial  ? help  q quit

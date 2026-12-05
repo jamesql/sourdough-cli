@@ -297,14 +297,14 @@ pub const READY_CYCLES: u32 = 2;
 /// whole grain and more acetic bacteria lean acetic (research §1.3, disputed;
 /// weights are guesses inside the range bakers report, 10–40 % acetic).
 pub fn acetic_share(st: &State, temp_c: f64) -> f64 {
-    let stiff = (1.0 - st.hydration).max(0.0);
+    acetic_share_of(st.hydration, st.flour, st.aab, temp_c)
+}
+
+/// `acetic_share` from its inputs, so dough can use the same rule as the jar.
+pub fn acetic_share_of(hydration: f64, flour: FlourMix, aab: f64, temp_c: f64) -> f64 {
+    let stiff = (1.0 - hydration).max(0.0);
     let cool = ((24.0 - temp_c) / 10.0).clamp(0.0, 1.0);
-    (0.12
-        + 0.08 * st.flour.wholemeal
-        + 0.12 * st.flour.rye
-        + 0.15 * stiff
-        + 0.08 * cool
-        + 0.5 * st.aab)
+    (0.12 + 0.08 * flour.wholemeal + 0.12 * flour.rye + 0.15 * stiff + 0.08 * cool + 0.5 * aab)
         .clamp(0.05, 0.6)
 }
 
