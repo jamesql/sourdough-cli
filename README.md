@@ -44,13 +44,15 @@ It keeps time while you're away. Close the terminal, come back tomorrow, and it 
 | **2–3** | It erupts. Bubbles everywhere. You feel like a natural. (This is the false rise. It's bacteria, not yeast.) |
 | **4–5** | Nothing. Flat. Silent. You are certain you've killed it. You haven't. Keep feeding. |
 | **6** | Real bubbles. A proper dome. It smells like green apples and yoghurt. |
-| **7** | **Bake day.** |
+| **7 or so** | It doubles in six hours, twice running. **Bake day.** |
+
+Those days aren't a script. It's a simulation of the real thing, running in real time: tell it your flour, your grams and your kitchen temperature, and it behaves the way a starter kept that way would. A cold kitchen takes longer. Rye goes faster. Start a real jar on the same day and the two should keep pace; if they drift, tell it what yours did and it re-syncs.
 
 After that it's yours for as long as you keep it alive, and it only gets better with age.
 
 ## The bake
 
-When your starter is ready you take it through a bake: stretch and fold, judge the bulk, shape, score, and into the oven. The loaf springs up while the element glows underneath. Then the moment every baker waits for: the knife comes down and you see the crumb.
+When your starter is ready you take it through a bake, and a bake takes what a bake takes: build the levain, mix, come back to stretch and fold, judge the bulk, shape, proof (overnight in the fridge if you like), score, and into the oven. A day or two, in real time, with the recipe in grams so you can make the real loaf alongside. The loaf springs up while the element glows underneath. Then the moment every baker waits for: the knife comes down and you see the crumb.
 
 <!-- RECORDING: oven spring and slice reveal, from tapes/bake.tape -->
 
@@ -59,7 +61,7 @@ Your loaf is the sum of your care:
 - **Fed at peak all week?** Tall loaf, proud ear, open glossy crumb.
 - **Ended the bulk too early?** Fool's crumb: dense, with tunnels up top.
 - **Left it too long?** Flat, pale, collapsed at the bottom.
-- **Cold-retarded overnight?** A blistered crust and deeper flavour, if you can wait until tomorrow.
+- **Cold-retarded overnight?** A blistered crust and deeper flavour.
 - **Neglected it for five days first?** It'll tell you. Puckeringly.
 
 No single score. You get a verdict the way bakers give one, attribute by attribute, with the reasons. Every loaf goes in your **breadbox**, and any of them can be exported as a card:

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+license = "MIT"
+repository = "https://github.com/jamesql/sourdough-cli"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Rendering is unusable unoptimised; keep dev builds fast to iterate on but quick to run.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

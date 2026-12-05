@@ -15,30 +15,35 @@ At the moment of `TakeLevain` the simulation records a **levain snapshot**:
 | `flour` | Flour mix |
 | `care` | From `care_history`: fraction of recent feeds near peak, longest neglect in the last 14 days, fridge days |
 
-The bake sequence then adds **skill inputs**, each 0–1.
+The bake then adds **process inputs** from what the keeper actually did and when, each 0–1.
 
 ## 2. The sequence
 
-About two to three minutes at the keyboard. Each stage is a short scene with one decision or one small interaction. Every stage is skippable, which takes a middling result for it.
+The bake runs in **real time** (D9). A real sourdough loaf takes one to two days from levain to slicing, and so does this one. Each step opens a short scene with a decision or a small interaction; between steps the dough sits in the kitchen, visibly fermenting, and the simulation keeps running whether or not the terminal is open. The kitchen always shows what the dough is doing and when the next step is likely due. Timing is judged the way it is in a real kitchen: by when you actually came back.
 
-| Stage | Scene | Interaction | Produces |
-|---|---|---|---|
-| Levain | A spoonful lifted from the jar, stringy if ripe | None; shows how ripe it is and what that will mean | Levain snapshot |
-| Mix and autolyse | Flour and water fold into a shaggy mass (metaballs) | Choose flour blend and hydration (70 / 75 / 80 %) | `hydration`, `flour` |
-| Stretch and fold | Dough in a tub, four folds | Press on the beat as the dough relaxes; four rounds | `gluten` |
-| Bulk | Dough rising against a marked tub, clock spinning | Stop the bulk when you judge it right. The correct target depends on kitchen temperature and vigour, and is hinted, not shown. | `bulk_error` (signed: under or over) |
-| Shape | Hands tighten the dough | Choose boule or batard; gentle or tight shaping | `shape`, `shaping` |
-| Proof | Banneton | Choose: bake now, or **cold retard** overnight | `retard`, and proof error from the poke test read |
-| Score | Top-down view of the loaf | Pick a pattern (single slash, cross, wheat, spiral, custom with arrow keys) and a blade angle | `score_pattern`, `scoring` |
-| Oven | Dutch oven on a glowing element; lid comes off halfway | Decide when to pull it out as the crust darkens | `bake_colour` |
-| Cool | Loaf on a rack, steam rising | Wait 20 real seconds or slice early (slicing hot makes the crumb gummy) | `sliced_hot` |
-| Slice | Knife sweep, crumb reveal, verdict text | — | The loaf |
+The recipe is in real grams, shown at the start and exportable (`starter bake --recipe`), so a keeper can bake a real loaf alongside.
 
-**Cold retard** (D9, open question 3). Choosing it ends the session's bake at the proof stage with the dough in the fridge. Any time from 8 to 48 real hours later, the bake resumes at scoring. It earns blisters and flavour depth. Left longer than 48 hours it overproofs.
+| Step | Real duration | Scene | Keeper's part | Produces |
+|---|---|---|---|---|
+| Levain build | 4–12 h, by temperature and ratio | A second small jar rising beside the starter | Build it; use it near its peak | Levain snapshot (§1) |
+| Mix and autolyse | 30–60 min | Flour and water fold into a shaggy mass (metaballs) | Choose flour blend and hydration (grams) | `hydration`, `flour` |
+| Add levain and salt | minutes | Pinched and squeezed in | — | Bulk clock starts |
+| Stretch and fold | Every ~30 min over the first 2–3 h | Dough in a tub, stretching further each round | Come back and fold; each fold done near its time adds strength | `gluten` |
+| Bulk fermentation | 4–12 h, by dough temperature | Dough climbing a marked tub, bubbles on top and at the edges | Decide when it is done. The right rise depends on temperature (about 30 % at 27 °C, 75–100 % at 21 °C). Nothing stops it for you. | `bulk_error` (signed) |
+| Shape | minutes, plus 20–30 min bench rest | Hands tighten the dough | Boule or batard; gentle or tight | `shape`, `shaping` |
+| Final proof | 1–4 h on the counter, **or** 8–48 h cold retard in the fridge | Banneton; a poke test you can run | Choose counter or fridge; decide when to bake | `retard`, proof error |
+| Score | minutes | Top-down view of the loaf | Pick or draw a pattern; choose blade angle | `score_pattern`, `scoring` |
+| Bake | ~20 min lid on, ~20–25 min lid off | Dutch oven on a glowing element; oven spring when the lid lifts | Take the lid off; pull the loaf when the crust is where you want it | `bake_colour` |
+| Cool | 1–2 h | Loaf on a rack, steam thinning | Wait, or slice early (a hot loaf slices gummy) | `sliced_hot` |
+| Slice | — | Knife sweep, crumb reveal, verdict | — | The loaf |
 
-**Oven scene.** The fire effect drives the element and a glow buffer lights the oven walls. When the lid lifts, the loaf rises on a damped spring whose target height is the loaf's computed oven spring, the score opens into an ear in proportion to its computed size, and the crust colour runs along the browning gradient as time passes. The outcome is determined before the scene plays; the animation shows it.
+Consequences of absence are the real ones. Forget the bulk overnight on a warm counter and the dough overproofs. Leave a retard past about 48 hours and it overproofs in the fridge. Leave the loaf in the oven and it burns. The dough is only dough, though: a ruined bake costs the loaf, never the starter.
 
-**Headless bake.** `starter bake` outside the TUI takes the same decisions as flags (`--hydration 75 --shape batard --retard --score wheat`). Interaction-based skills (`gluten`, bulk and proof timing, scoring) are fixed at 0.7, a competent but not masterful baker, unless given explicitly. A retarded headless bake is completed with `starter bake --resume`.
+**Oven scene.** The fire effect drives the element and a glow buffer lights the oven walls. When the lid lifts, the loaf rises on a damped spring whose target height is the loaf's computed oven spring, the score opens into an ear in proportion to its computed size, and the crust runs along the browning gradient as the real minutes pass. The physical outcome is determined by the state going in; the animation shows it.
+
+**Headless bake.** Each step is its own command so scripts and agents can bake across sessions: `starter bake start`, `bake mix`, `bake fold`, `bake shape`, `bake proof [--retard]`, `bake score`, `bake oven`, `bake out`, `bake slice`, plus `bake status`. Interactions that need hands at a keyboard (scoring, shaping finesse) take flags, with a competent default of 0.7. An agent-kept dough moves itself to the fridge at the end of its bulk window if nobody is there, mirroring the starter's auto-fridge.
+
+**Time-lapse.** `starter timelapse --script bake` plays a whole bake in a minute in a sandbox. It is the only place a bake is compressed.
 
 ## 3. Care-to-loaf mapping
 

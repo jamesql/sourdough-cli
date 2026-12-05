@@ -12,7 +12,7 @@ What is in v1, what waits, and the order to build it. The full brainstorm with s
 | Real-time simulation with the week-one arc, hooch, decline and death | [01](01-simulation.md) |
 | Feed, stir, discard, pour hooch, fridge and counter | [01](01-simulation.md) §4 |
 | Forecast with dates for the next peak and the next danger | [01](01-simulation.md) §6 |
-| Interactive bake, slice reveal, verdict with causes | [04](04-bake-and-loaf.md) |
+| Real-time bake across a day or two, slice reveal, verdict with causes | [04](04-bake-and-loaf.md) |
 | Breadbox with rotating loaf and crumb view | [04](04-bake-and-loaf.md) §5 |
 | Loaf cards: ANSI, text, HTML, PNG, GIF | [04](04-bake-and-loaf.md) §6 |
 | Dried flakes, permanent death, memorial | [01](01-simulation.md) §6 |
@@ -28,7 +28,8 @@ What is in v1, what waits, and the order to build it. The full brainstorm with s
 ### Nice to have (v1 if time allows, otherwise v1.x)
 
 - Personality traits with visible quirks (the dramatic starter's oversized false rise).
-- Time-of-day window light and seasonal kitchen temperature drift.
+- Time-of-day window light (cosmetic only; temperature is always the keeper's real input).
+- Sync from your real jar (`starter sync`), and a bake-along recipe sheet in grams.
 - Achievements, shown only as quiet badges inside the TUI.
 - Discard recipes as small collectibles (pancakes, crackers).
 - Opt-in OS reminder at predicted peak, default off, with quiet hours.
@@ -86,7 +87,7 @@ The order front-loads the visual risk: if the jar does not look remarkable in a 
 | M1 | **The jar** | PixelCanvas, colour tiers, frame loop, jar scene driven by a hand-set `Observation`, debug sliders | The jar at 100×30 in Windows Terminal makes someone say "that's a terminal?"; 60 fps headroom measured |
 | M2 | Simulation | `sourdough-sim` with all calibration scenarios passing; `observe` wired to the jar; virtual clock | C1–C10 green; a time-lapse of the week looks right |
 | M3 | Care loop | Store, locking, kitchen screen, feed overlay, actions, forecast, headless `status`/`feed`, prompt | A starter survives a real week across TUI, CLI and prompt use |
-| M4 | The bake | Bake stages, loaf mapping, crust and crumb generators, slice reveal, breadbox | Five different care histories give five visibly different loaves |
+| M4 | The bake | Real-time bake stages, loaf mapping, crust and crumb generators, slice reveal, breadbox | Five different care histories give five visibly different loaves |
 | M5 | Lifecycle | Death and memorial, flakes, multiple starters, gift codes | Round-trip a gift code between two machines |
 | M6 | Sharing | Card exporters, `starter card`, clipboard copy | PNG and GIF look right in a chat client and on GitHub |
 | M7 | Agents | Actor identity, permissions, `agent hint/setup/guide`, journal, auto-fridge | An agent in each supported tool keeps a starter for a week unprompted |

@@ -21,12 +21,14 @@ Global flags: `--starter <name>` (default: the active starter), `--as <actor>` (
 |---|---|
 | `starter new [--name N] [--flour white\|wholewheat\|rye]` | Create a starter (day 0) |
 | `starter status` | Phase, rise, smell, next peak, next danger date, readiness |
-| `starter feed [--ratio 1:1:1] [--flour rye:30] [--hydration 100]` | Feed; discards automatically if the jar would overflow |
+| `starter feed [--keep 50g --flour 50g --water 50g] [--blend rye:30]` | Feed in real grams (defaults to the last recipe); `--ratio 1:5:5` is shorthand |
 | `starter stir` / `discard [--keep 50g]` / `pour` | Small care actions |
 | `starter fridge` / `counter` | Move storage |
 | `starter dry` | Start drying a flake backup (ready 24 h later) |
 | `starter revive --from-flakes <id>` | Start a new starter from flakes |
-| `starter bake [flags]` / `bake --resume` | Headless bake (see [04](04-bake-and-loaf.md) §2); prints the verdict |
+| `starter bake start\|mix\|fold\|shape\|proof\|score\|oven\|out\|slice\|status` | The real-time bake, one step per command (see [04](04-bake-and-loaf.md) §2); `slice` prints the verdict. `bake --recipe` prints the recipe in grams. |
+| `starter sync --rise 2x --hours 5` (and similar) | Tell the model what your real jar did so the twin stays aligned |
+| `starter kitchen --temp 21` | Set or log the real kitchen temperature |
 | `starter breadbox [--limit N]` | List loaves |
 | `starter card [loaf] [--format ansi\|txt\|html\|png\|gif] [-o file] [--copy]` | Export a loaf card |
 | `starter name <new>` | Rename |
@@ -129,7 +131,7 @@ Root: `directories::ProjectDirs` data dir, overridable by `STARTER_HOME` or `--h
 - **Writes**: take the lock (`fs4`, exclusive, 2 s timeout → exit 6), re-read the snapshot, `advance` to now, apply the action, write to a temp file in the same directory, rename over the original, append the event to the log, release. On Windows the rename is retried a few times with short sleeps for transient sharing violations.
 - **Reads** take no lock; the rename makes them see either the old or the new file, never a partial one.
 - The snapshot is authoritative. The log is history for the journal, breadbox provenance and debugging; losing it loses no state.
-- **Config** (`config.toml`): kitchen temperature and hemisphere, seasonal drift on/off, units, motion and colour overrides, face on/off, `care.auto_fridge_hours`, agent permissions, opt-in tie-ins.
+- **Config** (`config.toml`): kitchen temperature (fixed or day/night), units, motion and colour overrides, face on/off, `care.auto_fridge_hours`, agent permissions, opt-in tie-ins.
 
 ### Gift codes and loaf codes
 

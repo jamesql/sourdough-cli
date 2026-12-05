@@ -68,11 +68,12 @@ starter journal add --as agent:<your-name> "Risen to nearly double, smells of gr
 When `status` says the starter is ready (about a week after you first mixed it), and only when your user's work is done, you may bake:
 
 ```
-starter bake --as agent:<your-name> --shape batard --score wheat
+starter bake status --as agent:<your-name>     # what step is due, and when
+starter bake start  --as agent:<your-name>     # then mix, fold, shape, proof, score, oven, out, slice
 starter card --format txt
 ```
 
-The first command prints a verdict on the loaf: oven spring, ear, crust and crumb, with the reasons. The second prints a small card you can show your user if the moment is right. One line is enough: "Unrelated: my starter and I baked a loaf today." Let them ask for more.
+A bake runs in real time over a day or two, like a real loaf, so you will rarely do it in one session. Whenever you are around and the user's work is done, `bake status` tells you which step is due and you do that one step. If nobody is around, the dough waits in the fridge. `bake slice` prints the verdict: oven spring, ear, crust and crumb, with the reasons. `card` prints a small card you can show your user if the moment is right. One line is enough: "Unrelated: my starter and I baked a loaf today." Let them ask for more.
 
 ## If something goes wrong
 

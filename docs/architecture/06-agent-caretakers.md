@@ -51,7 +51,7 @@ Not used: stop hooks or per-prompt hooks (they nag and cost tokens every turn), 
 | Feed | `starter feed --as agent:<name>` | Idempotent within 20 minutes |
 | Fridge before a long gap | `starter fridge --as agent:<name>` | — |
 | Journal | `starter journal add --as agent:<name> "<= 280 chars"` | 3 entries per day |
-| Bake | `starter bake --as agent:<name> [flags]` | When ready; once per feed cycle (open question 4) |
+| Bake | `starter bake <step> --as agent:<name>` | When ready. A real bake spans a day or two, so an agent advances whichever step is due when it happens to be around; untended dough retards itself in the fridge. |
 | Show the human | `starter card --format txt` | — |
 | Gift | `starter gift` / `adopt <code>` | Off by default for agents |
 

@@ -1,0 +1,18 @@
+[package]
+name = "sourdough"
+description = "A sourdough starter that lives in your terminal and runs on real days"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sourdough-sim = { path = "../sourdough-sim" }
+sourdough-store = { path = "../sourdough-store" }
+sourdough-render = { path = "../sourdough-render" }
+sourdough-export = { path = "../sourdough-export" }
+
+[[bin]]
+name = "starter"
+path = "src/main.rs"

@@ -1,0 +1,11 @@
+[package]
+name = "sourdough-render"
+description = "Pixel canvas, effects and scene painters for the sourdough starter CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sourdough-sim = { path = "../sourdough-sim" }

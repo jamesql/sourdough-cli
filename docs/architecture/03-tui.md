@@ -10,7 +10,7 @@ Lives in the `starter` binary. Running `starter` with no arguments on a TTY open
 | **Adoption** | First run or new starter: pick flour, mix flour and water, name it (name reveal effect) | No starters exist, or `n` on the shelf |
 | **Feed** | Not a separate screen: an overlay sequence on the kitchen. Discard pour, flour dust burst, water, stir, rubber band snaps to the new level. About 4 seconds, skippable. | `f` |
 | **Feed options** | Small panel: ratio (1:1:1, 1:2:2, 1:5:5), flour mix, hydration. Remembers the last recipe. | `F` |
-| **Bake** | The multi-stage bake (see [04](04-bake-and-loaf.md)) | `b` when ready |
+| **Bake** | The current step of a real-time bake; between steps the dough sits in the kitchen beside the jar (see [04](04-bake-and-loaf.md)) | `b` when ready, or when a bake is in progress |
 | **Slice reveal** | The crumb shot. Knife sweep, then the cross-section. Built to be screenshotted. | End of bake; `enter` on a loaf |
 | **Breadbox** | Gallery of every loaf: rotating loaf, crumb view, attributes, care summary | `l` |
 | **Card** | Preview a loaf card and export it | `c` on a loaf |
