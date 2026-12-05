@@ -148,7 +148,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         match std::fs::read_to_string(path) {
             Ok(text) => Config::parse(&text).map_err(|e| StoreError::unreadable(path, e)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) if crate::fsutil::absent(&e) => Ok(Config::default()),
             Err(e) => Err(StoreError::unreadable(path, e)),
         }
     }
@@ -225,7 +225,7 @@ impl Config {
 pub(crate) fn edit(path: &Path, f: impl FnOnce(&mut DocumentMut)) -> Result<Config> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if crate::fsutil::absent(&e) => String::new(),
         Err(e) => return Err(StoreError::unreadable(path, e)),
     };
     let mut doc: DocumentMut = text

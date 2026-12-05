@@ -933,7 +933,7 @@ fn read_log(path: &Path) -> Result<Vec<Event>> {
 pub(crate) fn json_files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if crate::fsutil::absent(&e) => return Ok(Vec::new()),
         Err(e) => return Err(StoreError::unreadable(dir, e)),
     };
     let mut out = Vec::new();

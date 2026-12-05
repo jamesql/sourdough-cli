@@ -66,11 +66,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// True when a read failed because there is nothing at the path. Unix reports a path whose
+/// parent is a file as "not a directory"; Windows reports the same case as "not found".
+pub fn absent(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// Reads a whole file, retrying transient errors. `Ok(None)` if it does not exist.
 pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     match with_retry(|| fs::read(path)) {
         Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if absent(&e) => Ok(None),
         Err(e) => Err(StoreError::unreadable(path, e)),
     }
 }
@@ -84,7 +93,7 @@ pub fn rename(from: &Path, to: &Path) -> Result<()> {
 pub fn remove(path: &Path) -> Result<()> {
     match with_retry(|| fs::remove_file(path)) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if absent(&e) => Ok(()),
         Err(e) => Err(StoreError::unwritable(path, e)),
     }
 }
